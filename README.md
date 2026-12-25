@@ -1,0 +1,71 @@
+# Melodex Stems
+
+Dodatek do [Melodex](https://github.com/grzybek27/melodex): osobny kontener LXC, który rozdziela utwory na **wokal** i **podkład**.
+Instaluje się jednym skryptem na hoście Proxmox VE, tak jak skrypty community-scripts.
+
+- Debian 13, unprivileged LXC; domyślnie 4 rdzenie, 8 GB RAM, 20 GB dysku; karta graficzna nie jest potrzebna
+- Silnik: [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (silnik modeli znanych z Ultimate Vocal Remover)
+- **Połączenie z Melodexem tylko lokalne**: gniazdo Unix w katalogu hosta zamontowanym w obu kontenerach.
+  Usługa nie otwiera żadnego portu, a kontener nie ma dostępu do biblioteki muzyki (dostaje tylko zlecony plik)
+
+## Instalacja
+
+Wymaga działającego kontenera [Melodex](https://github.com/grzybek27/melodex). W powłoce **hosta Proxmox VE** (8 lub 9) jako root:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/melodex-stems/main/ct/melodex-stems.sh)"
+```
+
+Skrypt znajduje Melodexa, tworzy kontener, instaluje PyTorch dla CPU, pobiera model i łączy oba kontenery.
+Melodex jest przy tym **na chwilę restartowany**.
+
+Bez pytań:
+
+```bash
+STEMS_NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/melodex-stems/main/ct/melodex-stems.sh)"
+# opcjonalnie: STEMS_MELODEX_CTID STEMS_CTID STEMS_HOSTNAME STEMS_STORAGE STEMS_BRIDGE STEMS_IP=192.168.1.60/24 STEMS_GW
+#              STEMS_CORES STEMS_RAM STEMS_DISK
+```
+
+## Ustawienia
+
+| Gdzie | Co |
+|---|---|
+| Melodex → Ustawienia → Kontener separacji | włączenie, kto może zlecać, maks. długość utworu, liczba używanych rdzeni, format wyniku, limit miejsca, długość kolejki, usunięcie gotowych ścieżek; podgląd stanu, RAM i dysku |
+| polecenie instalacji uruchomione ponownie na hoście | rdzenie i RAM (bez restartu), powiększenie dysku, aktualizacja, odłączenie i ponowne połączenie z Melodexem |
+
+Przydziału rdzeni, RAM i dysku nie da się zmienić z przeglądarki celowo: wymagałoby to dania aplikacji władzy nad hostem.
+
+## Model i jakość
+
+Jeden model, wybrany pod kątem jakości: **Mel-Band RoFormer** (Kimberley Jensen), licencja wag **MIT**, 0,9 GB. Nie jest częścią paczki, pobiera go instalator.
+Na liście biblioteki audio-separator ma najwyższy wynik dla wokalu (SDR 12,6). Wynik zapisywany jest w FLAC (bezstratnie) lub MP3 320 kb/s.
+
+Czas zależy od procesora. Na 4 rdzeniach Xeon E5-2697 v3 to ok. 3,5× długości utworu, czyli ok. 14 minut dla 4-minutowego nagrania.
+Więcej rdzeni skraca czas.
+
+Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokalu i podkładu potrzebna jest zgoda właścicieli praw do utworu.
+
+## Utrzymanie
+
+- Aktualizacja: polecenie instalacji z dopiskiem ` -- update <CTID>` (model, wyniki i ustawienia zostają).
+- Logi w kontenerze: `journalctl -u melodex-stems`. Stan: `curl --unix-socket /srv/melodex-stems/stems.sock http://localhost/status`.
+- Przerwana instalacja lub utracone połączenie: polecenie instalacji z dopiskiem ` -- repair <CTID>`. Po ręcznym usunięciu kontenera separacji wystarczy uruchomić instalację od nowa.
+- **Połączenie wiąże Melodexa z tym hostem.** Proxmox nie migruje kontenerów z takim katalogiem i nie robi ich migawek. Przed przeniesieniem
+  odłącz separację, a po odtworzeniu Melodexa na innym hoście usuń punkt montowania: `pct set <CTID> --delete mpN`.
+- Usunięcie: menu → „Odłącz od Melodex”, potem usuń kontener w panelu Proxmox.
+- Restart usługi przerywa zadania w toku i w kolejce; gotowe ścieżki zostają.
+
+## Struktura
+
+```
+ct/melodex-stems.sh                skrypt hosta (kreator, ustawienia kontenera, aktualizacja)
+install/melodex-stems-install.sh   instalacja wewnątrz kontenera
+backend/melodex_stems/             usługa (FastAPI na gnieździe Unix, kolejka, model)
+backend/tests/                     pytest (atrapa modelu)
+tools/package.sh                   buduje dist/
+.github/workflows/                 wydanie z paczką po wypchnięciu tagu
+```
+
+Nowe wydanie: podnieś `VERSION` w `backend/melodex_stems/config.py`, potem `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+Instalator zawsze pobiera najnowsze wydanie.

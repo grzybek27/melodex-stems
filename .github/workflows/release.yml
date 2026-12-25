@@ -1,0 +1,21 @@
+name: Wydanie
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zgodność tagu z VERSION
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' backend/melodex_stems/config.py)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Tag $GITHUB_REF_NAME, a VERSION=$version" >&2; exit 1; }
+      - run: shellcheck -S warning ct/*.sh install/*.sh tools/*.sh
+      - run: bash tools/package.sh
+      - name: Publikacja
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/melodex-stems.tar.gz dist/melodex-stems.sh --verify-tag --generate-notes
