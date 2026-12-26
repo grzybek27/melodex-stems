@@ -19,6 +19,7 @@
 # Łączność: katalog hosta /var/lib/melodex-stems/<CTID Melodex> jest zamontowany w obu kontenerach i zawiera
 # tylko gniazdo Unix. Kontenery nie rozmawiają przez sieć; sieć służy wyłącznie do instalacji i pobierania modeli.
 set -Eeuo pipefail
+umask 022  # przy umask 077 na hoście kontener nie powstaje, a usługa nie czyta swoich plików
 
 APP="Melodex Stems"
 TAG="melodex-stems"
