@@ -72,3 +72,7 @@ tools/package.sh                   buduje dist/
 
 Nowe wydanie: podnieś `VERSION` w `backend/melodex_stems/config.py`, potem `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 Instalator zawsze pobiera najnowsze wydanie.
+
+## Licencja
+
+Kod: [MIT](LICENSE). Modele pobierane przez instalator mają własne licencje i nie są częścią tego repozytorium.
