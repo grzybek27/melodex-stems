@@ -1,4 +1,6 @@
-"""Kolejka separacji: jedno zadanie naraz, osobny proces na utwór, wyniki w cache (LRU).
+"""Wspólna kolejka separacji i rozpoznawania tekstu: jedno zadanie naraz, osobny proces na utwór.
+
+Zadania w tle (cała biblioteka) czekają na ręczne, a trwające zadanie w tle ustępuje ręcznemu i wraca na początek.
 
 Osobny proces: pamięć modelu wraca do systemu po każdym utworze, zadanie da się przerwać,
 a brak RAM zabija tylko jedno zadanie, nie całą usługę.
@@ -19,7 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import model
+from . import lyrics_model, model
 from .config import Store, WorkerConfig
 
 log = logging.getLogger(__name__)
@@ -27,6 +29,8 @@ log = logging.getLogger(__name__)
 STEMS = ("vocals", "instrumental")
 STEM_TITLES = {"vocals": "wokal", "instrumental": "podkład"}
 MIN_FREE = 2 * 1024 ** 3        # tyle miejsca musi zostać na dysku przed startem
+MAX_LYRICS = 20_000             # wyniki tekstów to małe pliki JSON; najstarsze usuwamy powyżej tej liczby
+MAX_BACKGROUND = 2              # tyle zadań w tle przyjmujemy naraz; resztę listy trzyma Melodex
 _PERCENT = re.compile(rb"(\d{1,3})%\|")
 
 
@@ -51,6 +55,10 @@ class Job:
     error: str | None = None
     created: float = field(default_factory=time.time)
     cancelled: bool = False
+    kind: str = "stems"         # stems | lyrics
+    background: bool = False
+    language: str = ""
+    preempted: bool = False     # ustąpiło zadaniu ręcznemu, wróci do kolejki
     proc: subprocess.Popen | None = None
 
 
@@ -74,13 +82,19 @@ class JobManager:
     def result_dir(self, key: str) -> Path:
         return self.store.results / key
 
-    def describe(self, key: str) -> dict | None:
+    def _state(self, name: str) -> dict | None:
         with self._cv:
-            job = self._jobs.get(key)
-            if job:
-                pos = self._queue.index(key) + 1 if key in self._queue else 0
-                return {"status": job.status, "progress": round(job.progress, 3), "error": job.error,
-                        "queue_position": pos, "files": None}
+            job = self._jobs.get(name)
+            if job is None:
+                return None
+            order = sorted(self._queue, key=lambda n: self._jobs[n].background)  # sortowanie stabilne: tak samo wybiera _next
+            return {"status": job.status, "progress": round(job.progress, 3), "error": job.error,
+                    "queue_position": order.index(name) + 1 if name in order else 0}
+
+    def describe(self, key: str) -> dict | None:
+        state = self._state(key)
+        if state:
+            return {**state, "files": None}
         meta = self._meta(self.result_dir(key))
         if meta is None:
             return None
@@ -93,6 +107,19 @@ class JobManager:
             return json.loads((folder / "meta.json").read_text("utf-8"))
         except (OSError, ValueError):
             return None
+
+    def lyrics_path(self, key: str) -> Path:
+        return self.store.lyrics / f"{key}.json"
+
+    def describe_lyrics(self, key: str) -> dict | None:
+        state = self._state(lyrics_name(key))
+        if state:
+            return {**state, "result": None}
+        try:
+            result = json.loads(self.lyrics_path(key).read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return {"status": "ready", "progress": 1.0, "error": None, "queue_position": 0, "result": result}
 
     def file(self, key: str, stem: str) -> Path | None:
         folder = self.result_dir(key)
@@ -108,16 +135,19 @@ class JobManager:
 
     def stats(self) -> dict:
         with self._cv:
-            active = next((j.key for j in self._jobs.values() if j.status == "processing"), None)
+            active = next((j for j in self._jobs.values() if j.status == "processing"), None)
             queued = len(self._queue)
-        return {"active": active, "queued": queued, "cache_bytes": sum(self._size(d) for d in self._dirs()),
+        return {"active": active.key if active else None, "active_kind": active.kind if active else None,
+                "queued": queued, "cache_bytes": sum(self._size(d) for d in self._dirs()),
                 "cache_items": len(self._dirs())}
 
     # --- zlecanie --------------------------------------------------------------------
 
-    def check_capacity(self) -> None:
+    def check_capacity(self, background: bool = False) -> None:
         with self._cv:
-            if sum(j.status in ("queued", "processing") for j in self._jobs.values()) >= self.store.config.max_queue:
+            # Zadania w tle mają własny limit: nie mogą zablokować ręcznych zleceń.
+            limit = MAX_BACKGROUND if background else self.store.config.max_queue
+            if sum(j.status in ("queued", "processing") and j.background == background for j in self._jobs.values()) >= limit:
                 raise TooBusy()
         self.trim_cache()
         if self._low_space():
@@ -125,30 +155,65 @@ class JobManager:
 
     def submit(self, key: str, source: Path, title: str, artist: str, duration: float) -> bool:
         """True, gdy przyjęto; False, gdy takie zadanie już trwa (równoległe żądanie)."""
-        self.check_capacity()
+        return self._enqueue(key, Job(key, self.store.config, source, title, artist, duration))
+
+    def submit_lyrics(self, key: str, source: Path, duration: float, language: str, background: bool) -> bool:
+        return self._enqueue(lyrics_name(key), Job(key, self.store.config, source, duration=duration, kind="lyrics",
+                                                   language=language, background=background))
+
+    def promote(self, key: str) -> None:
+        """Ręczne zlecenie utworu, który czeka w tle: od teraz jest zadaniem ręcznym."""
         with self._cv:
-            old = self._jobs.get(key)
+            job = self._jobs.get(lyrics_name(key))
+            if job and job.background and job.status in ("queued", "processing"):
+                job.background = False
+                if job.status == "queued":
+                    self._preempt()
+
+    def _enqueue(self, name: str, job: Job) -> bool:
+        self.check_capacity(job.background)
+        with self._cv:
+            old = self._jobs.get(name)
             if old and old.status in ("queued", "processing"):
                 return False
-            self._jobs[key] = Job(key, self.store.config, source, title, artist, duration)
-            self._queue.append(key)
+            self._jobs[name] = job
+            self._queue.append(name)
+            if not job.background:
+                self._preempt()
             self._cv.notify()
             return True
 
+    def _preempt(self) -> None:
+        for j in self._jobs.values():
+            if j.background and j.status == "processing" and not j.preempted:
+                j.preempted = True
+                if j.proc:
+                    self._kill(j.proc)
+
+    def _abort(self, name: str) -> bool:
+        with self._cv:
+            job = self._jobs.pop(name, None)   # od razu: ponowne zlecenie nie może trafić na umierające zadanie
+            if job is None:
+                return False
+            job.cancelled = True
+            if name in self._queue:
+                self._queue.remove(name)
+                job.source.unlink(missing_ok=True)
+            if job.proc:
+                self._kill(job.proc)
+            return True
+
+    def cancel_lyrics(self, key: str) -> bool:
+        found = self._abort(lyrics_name(key))
+        path = self.lyrics_path(key)
+        if path.is_file():
+            found = True
+            path.unlink(missing_ok=True)
+        return found
+
     def cancel(self, key: str) -> bool:
         """Przerywa zadanie i usuwa gotowy wynik."""
-        found = False
-        with self._cv:
-            job = self._jobs.get(key)
-            if job:
-                found = True
-                job.cancelled = True
-                if key in self._queue:
-                    self._queue.remove(key)
-                    job.source.unlink(missing_ok=True)
-                self._jobs.pop(key, None)   # od razu: ponowne zlecenie nie może trafić na umierające zadanie
-                if job.proc:
-                    self._kill(job.proc)
+        found = self._abort(key)
         folder = self.result_dir(key)
         if folder.is_dir():
             found = True
@@ -179,25 +244,51 @@ class JobManager:
                     self._cv.wait()
                 if self._stop:
                     return
-                job = self._jobs[self._queue.popleft()]
-                job.status = "processing"
+                name = min(self._queue, key=lambda n: self._jobs[n].background)  # min bierze pierwszy z równych
+                self._queue.remove(name)
+                job = self._jobs[name]
+                job.status, job.progress, job.preempted = "processing", 0.0, False
+            again = False
             work = self.store.tmp / f"work-{job.source.name}"
             try:
-                self._process(job, work)
-                self._forget(job)
+                (self._process if job.kind == "stems" else self._process_lyrics)(job, work)
+                self._forget(name, job)
                 self.trim_cache()
             except Exception as exc:
-                if not job.cancelled:
-                    log.warning("Separacja %s nieudana: %s", job.key, exc)
-                    job.status, job.error = "error", "Nie udało się rozdzielić utworu"
+                with self._cv:
+                    again = job.preempted and not job.cancelled and not self._stop
+                    if again:
+                        job.status = "queued"
+                        self._queue.appendleft(name)
+                if not again and not job.cancelled:
+                    log.warning("Zadanie %s nieudane: %s", name, exc)
+                    job.status, job.error = "error", ("Nie udało się rozdzielić utworu" if job.kind == "stems"
+                                                      else "Nie udało się rozpoznać tekstu")
             finally:
-                job.source.unlink(missing_ok=True)
+                if not again:
+                    job.source.unlink(missing_ok=True)
                 shutil.rmtree(work, ignore_errors=True)
 
-    def _forget(self, job: Job) -> None:
+    def _forget(self, name: str, job: Job) -> None:
         with self._cv:
-            if self._jobs.get(job.key) is job:  # klucz mógł już dostać nowe zadanie
-                del self._jobs[job.key]
+            if self._jobs.get(name) is job:  # klucz mógł już dostać nowe zadanie
+                del self._jobs[name]
+
+    def _process_lyrics(self, job: Job, work: Path) -> None:
+        started = time.monotonic()
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        out = work / "lyrics.json"
+        self._run(job, [sys.executable, "-m", "melodex_stems.recognize", str(job.source), str(out),
+                        str(self.store.model_dir), job.language], track_progress=True)
+        with self._cv:
+            if job.cancelled:
+                raise RuntimeError("anulowano")
+            os.replace(out, self.lyrics_path(job.key))
+        old = sorted(self.store.lyrics.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-MAX_LYRICS]
+        for p in old:
+            p.unlink(missing_ok=True)
+        log.info("Tekst %s: %.0f s", job.key, time.monotonic() - started)
 
     def _process(self, job: Job, work: Path) -> None:
         started = time.monotonic()
@@ -230,14 +321,14 @@ class JobManager:
         n = min(job.config.threads or len(cpus), len(cpus))
         env = {**os.environ, "OMP_NUM_THREADS": str(n), "MKL_NUM_THREADS": str(n)}
         with self._cv:
-            if job.cancelled:
-                raise RuntimeError("anulowano")
+            if job.cancelled or job.preempted:
+                raise RuntimeError("przerwano")
             # taskset ogranicza każdą bibliotekę (torch, onnxruntime, ffmpeg) tak samo; nice — panel ma pierwszeństwo.
             job.proc = proc = subprocess.Popen(
                 ["nice", "-n", "10", "taskset", "-c", ",".join(map(str, cpus[:n])), *cmd],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
         # Trzykrotny zapas względem pomiaru: limit ma przerwać zawieszenie, nie wolny procesor.
-        timer = threading.Timer(1800 + 3 * model.CORE_SECONDS * job.duration / n, self._kill, (proc,))
+        timer = threading.Timer(1800 + 3 * (model if job.kind == "stems" else lyrics_model).CORE_SECONDS * job.duration / n, self._kill, (proc,))
         timer.start()
         tail = b""
         try:
@@ -291,6 +382,10 @@ class JobManager:
                 break
             shutil.rmtree(d, ignore_errors=True)
             total -= size
+
+
+def lyrics_name(key: str) -> str:
+    return f"lyrics-{key}"
 
 
 def _codec(output: str) -> tuple[list[str], str]:

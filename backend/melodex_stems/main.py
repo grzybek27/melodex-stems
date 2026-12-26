@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import model
+from . import lyrics_model, model
 from .config import VERSION, Store, cpu_count
 from .jobs import STEMS, JobManager, NoSpace, TooBusy
 
@@ -57,6 +57,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "version": VERSION,
             "config": store.config.model_dump(),
             "model": {**model.INFO, "ready": model.is_ready(store.model_dir)},
+            "lyrics_model": {**lyrics_model.INFO, "ready": lyrics_model.is_ready(store.model_dir)},
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
         }
@@ -90,9 +91,14 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return JSONResponse(d, 200 if d["status"] == "ready" else 202)
         if not model.is_ready(store.model_dir):
             raise HTTPException(503, "Model separacji nie jest pobrany")
+        await accept(key, request, lambda src: jobs.submit(key, src, title, artist, duration))
+        return JSONResponse(jobs.describe(key), 202)
+
+    async def accept(key: str, request: Request, submit, background: bool = False) -> None:
+        """Zapisuje przesłany plik i dodaje zadanie; przy odmowie nic nie zostaje na dysku."""
         src = store.tmp / f"in-{key}-{uuid.uuid4().hex}"
         try:
-            jobs.check_capacity()
+            jobs.check_capacity(background)
             size = 0
             with src.open("wb") as f:
                 async for chunk in request.stream():
@@ -102,18 +108,49 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     await run_in_threadpool(f.write, chunk)
             if not size:
                 raise HTTPException(422, "Pusty plik")
-            if not jobs.submit(key, src, title, artist, duration):
+            if not submit(src):
                 src.unlink(missing_ok=True)
         except TooBusy:
             src.unlink(missing_ok=True)
-            raise HTTPException(429, "Kolejka separacji jest pełna. Spróbuj za chwilę.")
+            raise HTTPException(429, "Kolejka jest pełna. Spróbuj za chwilę.")
         except NoSpace:
             src.unlink(missing_ok=True)
             raise HTTPException(507, "Za mało miejsca na dysku kontenera separacji")
         except BaseException:
             src.unlink(missing_ok=True)
             raise
-        return JSONResponse(jobs.describe(key), 202)
+
+    # --- tekst piosenki --------------------------------------------------------------
+
+    @app.get("/lyrics/{key}")
+    def get_lyrics(key: str):
+        d = jobs.describe_lyrics(check_key(key))
+        if d is None:
+            raise HTTPException(404, "Brak zadania")
+        return d
+
+    @app.post("/lyrics/{key}")
+    async def create_lyrics(key: str, request: Request, duration: float = Query(..., gt=0, le=86400),
+                            language: str = Query("", max_length=2), background: bool = False):
+        """Ciało żądania = plik audio. `background`: ustępuje zadaniom ręcznym."""
+        check_key(key)
+        if language and language not in lyrics_model.LANGUAGES:
+            raise HTTPException(422, "Nieobsługiwany język")
+        d = await run_in_threadpool(jobs.describe_lyrics, key)
+        if d and d["status"] != "error":
+            if not background:
+                jobs.promote(key)
+            return JSONResponse(d, 200 if d["status"] == "ready" else 202)
+        if not lyrics_model.is_ready(store.model_dir):
+            raise HTTPException(503, "Model rozpoznawania tekstu nie jest pobrany")
+        await accept(key, request, lambda src: jobs.submit_lyrics(key, src, duration, language, background), background)
+        return JSONResponse(jobs.describe_lyrics(key), 202)
+
+    @app.delete("/lyrics/{key}", status_code=204)
+    def delete_lyrics(key: str):
+        if not jobs.cancel_lyrics(check_key(key)):
+            raise HTTPException(404, "Brak zadania")
+        return Response(status_code=204)
 
     @app.delete("/jobs/{key}", status_code=204)
     def delete_job(key: str):

@@ -1,10 +1,12 @@
 # Melodex Stems
 
-Dodatek do [Melodex](https://github.com/grzybek27/melodex): osobny kontener LXC, który rozdziela utwory na **wokal** i **podkład**.
+Dodatek do [Melodex](https://github.com/grzybek27/melodex): osobny kontener LXC, który rozdziela utwory na **wokal** i **podkład** oraz rozpoznaje **tekst piosenek**.
 Instaluje się jednym skryptem na hoście Proxmox VE, tak jak skrypty community-scripts.
 
 - Debian 13, unprivileged LXC; domyślnie 4 rdzenie, 8 GB RAM, 20 GB dysku; karta graficzna nie jest potrzebna
 - Silnik: [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (silnik modeli znanych z Ultimate Vocal Remover)
+- Tekst piosenek: [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) przez [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), z czasem każdej linijki;
+  nagranie jest rozpoznawane dwa razy z innym podziałem, a słowa, w których wyniki się różnią, są oznaczane jako niepewne
 - **Połączenie z Melodexem tylko lokalne**: gniazdo Unix w katalogu hosta zamontowanym w obu kontenerach.
   Usługa nie otwiera żadnego portu, a kontener nie ma dostępu do biblioteki muzyki (dostaje tylko zlecony plik)
 
@@ -16,7 +18,7 @@ Wymaga działającego kontenera [Melodex](https://github.com/grzybek27/melodex).
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/melodex-stems/main/ct/melodex-stems.sh)"
 ```
 
-Skrypt znajduje Melodexa, tworzy kontener, instaluje PyTorch dla CPU, pobiera model i łączy oba kontenery.
+Skrypt znajduje Melodexa, tworzy kontener, instaluje PyTorch dla CPU, pobiera modele (ok. 3,3 GB) i łączy oba kontenery.
 Melodex jest przy tym **na chwilę restartowany**.
 
 Bez pytań:
@@ -48,7 +50,8 @@ Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokal
 
 ## Utrzymanie
 
-- Aktualizacja: polecenie instalacji z dopiskiem ` -- update <CTID>` (model, wyniki i ustawienia zostają).
+- Aktualizacja: w konsoli kontenera wpisz `update` (samo sprawdzenie: `update --check`) albo na hoście użyj polecenia instalacji
+  z dopiskiem ` -- update <CTID>`. Model, wyniki i ustawienia zostają, a gdy aktualizacja się nie uda albo zostanie przerwana, wraca poprzednia wersja.
 - Logi w kontenerze: `journalctl -u melodex-stems`. Stan: `curl --unix-socket /srv/melodex-stems/stems.sock http://localhost/status`.
 - Przerwana instalacja lub utracone połączenie: polecenie instalacji z dopiskiem ` -- repair <CTID>`. Po ręcznym usunięciu kontenera separacji wystarczy uruchomić instalację od nowa.
 - **Połączenie wiąże Melodexa z tym hostem.** Proxmox nie migruje kontenerów z takim katalogiem i nie robi ich migawek. Przed przeniesieniem

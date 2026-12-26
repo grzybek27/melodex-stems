@@ -1,63 +1,12 @@
 """Testy usługi: kolejka, anulowanie, cache, konfiguracja. Model zastępuje atrapa (ffmpeg), więc trwają sekundy.
-Prawdziwy model sprawdza tests/e2e_real.sh."""
+Rozpoznawanie tekstu ma testy w test_lyrics.py."""
 from __future__ import annotations
 
-import subprocess
-import sys
 import time
-from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
-
-from melodex_stems import jobs as jobs_mod
 from melodex_stems import model
-from melodex_stems.main import create_app
 
 P = {"duration": 2}
-FAKE = """
-import sys, time, subprocess, pathlib
-src, out, delay = sys.argv[1], pathlib.Path(sys.argv[2]), float(sys.argv[3])
-sys.stderr.write(" 40%|####      | 2/5\\r"); sys.stderr.flush()
-time.sleep(delay)
-if delay < 0.01 and pathlib.Path(src).read_bytes()[:3] == b"BAD": raise SystemExit("zepsuty plik")
-for s in ("vocals", "instrumental"):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, str(out / f"{s}.wav")], check=True)
-"""
-
-
-@pytest.fixture(scope="session")
-def audio(tmp_path_factory) -> bytes:
-    p = tmp_path_factory.mktemp("a") / "x.mp3"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2", "-b:a", "128k", str(p)], check=True)
-    return p.read_bytes()
-
-
-@pytest.fixture()
-def app(tmp_path, monkeypatch):
-    fake = tmp_path / "fake.py"
-    fake.write_text(FAKE)
-    delay = {"s": 0.0}
-    real_run = jobs_mod.JobManager._run
-
-    def run(self, job, cmd, track_progress=False):
-        if "melodex_stems.separate" in cmd:
-            cmd = [sys.executable, str(fake), cmd[3], cmd[4], str(delay["s"])]
-        return real_run(self, job, cmd, track_progress)
-
-    monkeypatch.setattr(jobs_mod.JobManager, "_run", run)
-    monkeypatch.setattr(jobs_mod, "MIN_FREE", 0)
-    a = create_app(tmp_path / "data")
-    (a.state.store.model_dir / model.FILENAME).touch()
-    (a.state.store.model_dir / f"{model.FILENAME}.ok").touch()
-    a.state.delay = delay
-    return a
-
-
-@pytest.fixture()
-def client(app):
-    with TestClient(app) as c:
-        yield c
 
 
 def wait(c, key, status="ready", timeout=20):
@@ -159,7 +108,7 @@ def test_cache_trim_keeps_recent_and_clear(client, audio, app, monkeypatch):
 
 def test_status_shape(client):
     s = client.get("/status").json()
-    assert set(s) == {"version", "config", "model", "system", "jobs"}
+    assert set(s) == {"version", "config", "model", "lyrics_model", "system", "jobs"}
     assert s["system"]["cpus"] >= 1 and s["system"]["disk"]["total"] > 0
     assert s["model"]["ready"] is True and s["model"]["license"] == "MIT"
 

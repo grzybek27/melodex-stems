@@ -322,13 +322,25 @@ do_unlink() {
   msg_ok "Odłączono"
 }
 
+# W konsoli kontenera ten sam skrypt aktualizuje aplikację, jak w community-scripts (argumenty są zbędne).
+update_here() {
+  [[ -d /opt/melodex-stems ]] || die "Tu nie ma Melodex Stems ani Proxmox VE. Instalacja: uruchom to polecenie w konsoli hosta Proxmox. Aktualizacja: na hoście albo w konsoli kontenera separacji."
+  command -v curl >/dev/null || die "Brak programu curl. Zainstaluj go: apt-get update && apt-get install -y curl"
+  if [[ -x /usr/bin/update ]]; then UPDATE_REPO="$REPO" exec /usr/bin/update; fi
+  # Wersja 1.0.0 nie miała polecenia „update”: bierzemy je z najnowszej paczki, a instalator doda je na stałe.
+  header
+  resolve_source
+  tar -xzf "$SRC" -C "$WORK" install/update.sh 2>/dev/null || die "Paczka nie zawiera install/update.sh"
+  UPDATE_SRC="$SRC" bash "$WORK/install/update.sh" || exit 1
+}
+
 main() {
   case "${1:-}" in
     ""|update|repair) ;;
     *) printf 'Użycie: %s [update|repair [CTID]]\n' "$SELF"; [[ "$1" == -h || "$1" == --help ]]; exit ;;
   esac
-  [[ $EUID -eq 0 ]] || die "Uruchom jako root na hoście Proxmox"
-  command -v pveversion >/dev/null || die "To nie jest host Proxmox VE"
+  [[ $EUID -eq 0 ]] || die "Uruchom jako root"
+  if ! command -v pveversion >/dev/null; then update_here; return; fi
   [[ "$NI" == 1 ]] || command -v whiptail >/dev/null || die "Brak whiptail"
   header
   resolve_source

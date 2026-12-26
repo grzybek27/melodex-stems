@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def cpu_count() -> int:
@@ -30,7 +30,8 @@ class Store:
         self.results = data_dir / "results"
         self.tmp = data_dir / "tmp"
         self.model_dir = data_dir / "models"
-        for d in (self.results, self.tmp, self.model_dir):
+        self.lyrics = data_dir / "lyrics"
+        for d in (self.results, self.tmp, self.model_dir, self.lyrics):
             d.mkdir(parents=True, exist_ok=True)
         self._path = data_dir / "config.json"
         self._lock = threading.Lock()
