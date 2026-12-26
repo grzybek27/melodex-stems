@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ if pathlib.Path(sys.argv[1]).read_bytes()[:3] == b"BAD": raise SystemExit("zepsu
 sys.stderr.write(" 50%| 1/2\\n"); sys.stderr.flush()
 time.sleep(float(sys.argv[3]))
 json.dump({"text": "la la", "lines": [{"start": 0.5, "end": 1.0, "text": "la la"}], "language": sys.argv[4] or None,
-           "model": "atrapa"}, open(sys.argv[2], "w"))
+           "model": "atrapa", "model_id": sys.argv[5]}, open(sys.argv[2], "w"))
 """
 
 
@@ -53,7 +54,7 @@ def app(tmp_path, monkeypatch):
         if "melodex_stems.separate" in cmd:
             cmd = [sys.executable, str(fake), cmd[3], cmd[4], str(delay["s"])]
         elif "melodex_stems.recognize" in cmd:
-            cmd = [sys.executable, str(fake_lyrics), cmd[3], cmd[4], str(delay["s"]), cmd[6]]
+            cmd = [sys.executable, str(fake_lyrics), cmd[3], cmd[4], str(delay["s"]), cmd[7], cmd[6]]
         return real_run(self, job, cmd, track_progress)
 
     monkeypatch.setattr(jobs_mod.JobManager, "_run", run)
@@ -61,8 +62,9 @@ def app(tmp_path, monkeypatch):
     a = create_app(tmp_path / "data")
     (a.state.store.model_dir / model.FILENAME).touch()
     (a.state.store.model_dir / f"{model.FILENAME}.ok").touch()
-    monkeypatch.setattr(lyrics_model, "SIZE", 0)
-    (a.state.store.model_dir / lyrics_model.FILENAME).touch()
+    monkeypatch.setattr(lyrics_model, "MODELS", {k: replace(m, files=((f"{k}.bin", 0, ""),)) for k, m in lyrics_model.MODELS.items()})
+    for k in lyrics_model.MODELS:
+        (a.state.store.model_dir / f"{k}.bin").touch()
     a.state.delay = delay
     return a
 

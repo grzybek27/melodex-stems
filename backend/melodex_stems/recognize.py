@@ -1,8 +1,9 @@
-"""Podproces rozpoznający tekst jednego utworu: python -m melodex_stems.recognize <plik> <wynik.json> <katalog modelu> [język].
+"""Podproces rozpoznający tekst jednego utworu: python -m melodex_stems.recognize <plik> <wynik.json> <katalog modeli> <model> [język].
 
 Powtarzalność: przypięty model i biblioteka, dekodowanie zachłanne (bez losowości), podział nagrania zależny tylko
-od dźwięku. Model czasem pomija śpiew w źle przyciętym fragmencie i nie podaje pewności słów, dlatego są dwa przebiegi
+od dźwięku. Cohere czasem pomija śpiew w źle przyciętym fragmencie i nie podaje pewności słów, dlatego są dwa przebiegi
 z innym podziałem: drugi uzupełnia luki pierwszego, a słowa, w których się różnią, dostają znacznik do sprawdzenia.
+Whisper sam podaje pewność słów, więc wystarcza mu jeden przebieg.
 Powtórzone refreny zostają (styl „verbatim”). Postęp trafia na stderr w formacie tqdm, czyta go kolejka.
 """
 from __future__ import annotations
@@ -27,6 +28,10 @@ WINDOW = RATE // 10
 GAP = 2.0                       # w takiej przerwie bez słów wierzymy drugiemu przebiegowi
 SAME = 0.6                      # sekundy: tak blisko to samo słowo musi paść w obu przebiegach
 MAX_UNSURE = 0.5                # powyżej tego udziału niepewnych słów tekst jest zmyślony (np. język spoza listy modelu)
+WHISPER_SURE = 0.7              # poniżej tej pewności słowo z Whispera jest niepewne
+CLEAR_LANGUAGE = 0.85           # w piosenkach język jest pewny na 0,94 i więcej, w utworach bez śpiewu na 0,54–0,74
+# Napisy końcowe z filmów, na których uczono Whispera: dopisuje je po ostatnim słowie piosenki.
+CREDITS = re.compile(r"(dziękuj[eę] za (uwagę|oglądanie)|thank you( for watching)?|thanks for watching|koniec|the end|napisy .*|.*amara\.org.*)\W*", re.I)
 SENTENCE_END = (".", "?", "!", "…")
 
 Word = tuple[float, float, str, bool]    # początek, koniec, słowo, niepewne
@@ -72,13 +77,14 @@ def pieces(pcm: np.ndarray, size: int = PIECE) -> list[tuple[int, int]]:
     return out
 
 
-def to_lines(words: list[Word]) -> list[dict]:
-    """Linijki z pauz i interpunkcji; zbyt długie dzielimy w największej pauzie. Niczego nie scalamy ani nie usuwamy."""
+def to_lines(words: list[Word], starts: frozenset[float] = frozenset()) -> list[dict]:
+    """Linijki z pauz i interpunkcji; zbyt długie dzielimy w największej pauzie. Niczego nie scalamy ani nie usuwamy.
+    `starts`: początki fraz, które podał sam model."""
     groups: list[list[Word]] = []
     for w in words:
         prev = groups[-1][-1] if groups else None
         gap = w[0] - prev[1] if prev else 0.0
-        if prev is None or gap >= 0.6 or prev[2].endswith(SENTENCE_END) or (prev[2].endswith(",") and gap >= 0.25):
+        if prev is None or gap >= 0.6 or w[0] in starts or prev[2].endswith(SENTENCE_END) or (prev[2].endswith(",") and gap >= 0.25):
             groups.append([w])
         else:
             groups[-1].append(w)
@@ -103,7 +109,7 @@ def _plain(word: str) -> str:
 
 def merge(first: list[Word], second: list[Word]) -> list[Word]:
     """Słowa pierwszego przebiegu; drugi uzupełnia luki. Niepewne = nie ma tego słowa w tym miejscu w obu przebiegach.
-    Gdy przebiegi różnią się w większości słów, wynik jest pusty: to nie jest tekst tej piosenki."""
+    """
     def confirmed(w: Word, others: list[Word]) -> bool:
         return any(abs(o[0] - w[0]) <= SAME and _plain(o[2]) == _plain(w[2]) for o in others)
 
@@ -112,11 +118,15 @@ def merge(first: list[Word], second: list[Word]) -> list[Word]:
     for lo, hi in edges:
         if hi - lo >= GAP:
             out += [(a, b, text, True) for a, b, text, _ in second if a >= lo and b <= hi]
-    out.sort()
-    return out if sum(w[3] for w in out) <= MAX_UNSURE * len(out) else []
+    return sorted(out)
 
 
-def recognize(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> tuple[list[Word], str | None]:
+def reliable(words: list[Word]) -> list[Word]:
+    """Pusty wynik, gdy niepewna jest większość słów: to nie jest tekst tej piosenki."""
+    return words if sum(w[3] for w in words) <= MAX_UNSURE * len(words) else []
+
+
+def cohere(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> tuple[list[Word], str | None]:
     import transcribe_cpp
 
     words: list[Word] = []
@@ -135,7 +145,7 @@ def recognize(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> 
         print(f" {min(99, 100 * done // total)}%| {done}/{total}", file=sys.stderr, flush=True)
         return [w for w in found if w[2]]
 
-    with transcribe_cpp.Model(str(model_dir / lyrics_model.FILENAME)) as model, \
+    with transcribe_cpp.Model(str(model_dir / lyrics_model.MODELS["cohere"].files[0][0])) as model, \
             model.session(n_threads=int(os.environ.get("OMP_NUM_THREADS", "4"))) as session:
         parts, again = pieces(pcm), pieces(pcm, SECOND_PIECE)
         total = len(parts) + len(again)
@@ -147,15 +157,58 @@ def recognize(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> 
     return merge(words, second), language
 
 
-def main(source: Path, out: Path, model_dir: Path, language: str = "") -> None:
-    words, lang = recognize(load_audio(source), model_dir, language or None)
-    lines = to_lines(words)
-    version = importlib.metadata.version("transcribe-cpp")
+def whisper(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> tuple[list[list[tuple[float, float, str, float]]], str | None]:
+    """Frazy, a w nich słowa z pewnością 0–1 zamiast znacznika."""
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(str((model_dir / lyrics_model.MODELS["whisper"].files[0][0]).parent), device="cpu", compute_type="int8",
+                         cpu_threads=int(os.environ.get("OMP_NUM_THREADS", "4")), local_files_only=True)
+    print(" 1%| 0", file=sys.stderr, flush=True)
+    if not language:
+        if not len(pcm):
+            return [], None
+        # Język z wielu miejsc nagrania: sam początek to często wstęp bez śpiewu.
+        language, sure, _ = model.detect_language(pcm, language_detection_segments=8, language_detection_threshold=0.9)
+        if sure < CLEAR_LANGUAGE:
+            return [], None     # nikt nie śpiewa; Whisper zmyśliłby tu tekst
+    # Bez losowości i bez przenoszenia błędów do następnych fragmentów.
+    segments, _ = model.transcribe(pcm, language=language, beam_size=5, temperature=0.0, condition_on_previous_text=False,
+                                   word_timestamps=True, hallucination_silence_threshold=2.0)
+    phrases = []
+    for s in segments:
+        print(f" {min(99, max(1, round(100 * s.end * RATE / len(pcm))))}%| {s.end:.0f}", file=sys.stderr, flush=True)
+        if s.compression_ratio > 2.4 and s.no_speech_prob > 0.6:
+            continue            # zapętlenie na fragmencie bez śpiewu
+        words = [(float(w.start), float(w.end), w.word.strip(), float(w.probability)) for w in s.words or () if w.word.strip()]
+        if words:
+            phrases.append(words)
+    return without_credits(phrases), language
+
+
+def without_credits(phrases: list[list[tuple]]) -> list[list[tuple]]:
+    while phrases and CREDITS.fullmatch(" ".join(w[2] for w in phrases[-1])):
+        phrases = phrases[:-1]
+    return phrases
+
+
+def recognize(pcm: np.ndarray, model_dir: Path, model: str = lyrics_model.DEFAULT, language: str | None = None) -> tuple[list[dict], str | None]:
+    if model == "whisper":
+        phrases, language = whisper(pcm, model_dir, language)
+        words = [(a, b, text, p < WHISPER_SURE) for phrase in phrases for a, b, text, p in phrase]
+        return to_lines(reliable(words), frozenset(phrase[0][0] for phrase in phrases)), language
+    words, language = cohere(pcm, model_dir, language)
+    return to_lines(reliable(words)), language
+
+
+def main(source: Path, out: Path, model_dir: Path, model: str, language: str = "") -> None:
+    lines, lang = recognize(load_audio(source), model_dir, model, language or None)
+    m = lyrics_model.MODELS[model]
+    engine = {"cohere": "transcribe-cpp", "whisper": "faster-whisper"}[model]
     out.write_text(json.dumps({
-        "text": "\n".join(x["text"] for x in lines), "lines": lines, "language": lang,
-        "model": f"{lyrics_model.INFO['name']} Q8 {lyrics_model.REVISION[:8]}, transcribe.cpp {version}",
+        "text": "\n".join(x["text"] for x in lines), "lines": lines, "language": lang, "model_id": model,
+        "model": f"{m.name} {m.revision[:8]}, {engine} {importlib.metadata.version(engine)}",
     }, ensure_ascii=False), "utf-8")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:5])
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:6])

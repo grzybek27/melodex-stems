@@ -77,11 +77,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.get("/status")
     def status():
         disk = shutil.disk_usage(store.data_dir)
+        ready_models = {m.id: {**m.info(), "ready": m.is_ready(store.model_dir)} for m in lyrics_model.MODELS.values()}
         return {
             "version": VERSION,
             "config": store.config.model_dump(),
             "model": {**model.INFO, "ready": model.is_ready(store.model_dir)},
-            "lyrics_model": {**lyrics_model.INFO, "ready": lyrics_model.is_ready(store.model_dir)},
+            "lyrics_model": ready_models[lyrics_model.DEFAULT],
+            "lyrics_models": list(ready_models.values()),
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
             "update": {"commit": _commit(), "busy": jobs.busy(), "pending": update_now.exists(), "last": _last_update()},
@@ -165,19 +167,23 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     @app.post("/lyrics/{key}")
     async def create_lyrics(key: str, request: Request, duration: float = Query(..., gt=0, le=86400),
-                            language: str = Query("", max_length=2), background: bool = False):
+                            language: str = Query("", pattern=r"^([a-z]{2,3})?$"), background: bool = False,
+                            model: str = lyrics_model.DEFAULT):
         """Ciało żądania = plik audio. `background`: ustępuje zadaniom ręcznym."""
         check_key(key)
-        if language and language not in lyrics_model.LANGUAGES:
+        chosen = lyrics_model.MODELS.get(model)
+        if chosen is None:
+            raise HTTPException(422, "Nieznany model")
+        if language and chosen.languages and language not in chosen.languages:
             raise HTTPException(422, "Nieobsługiwany język")
         d = await run_in_threadpool(jobs.describe_lyrics, key)
         if d and d["status"] != "error":
             if not background:
                 jobs.promote(key)
             return JSONResponse(d, 200 if d["status"] == "ready" else 202)
-        if not lyrics_model.is_ready(store.model_dir):
+        if not chosen.is_ready(store.model_dir):
             raise HTTPException(503, "Model rozpoznawania tekstu nie jest pobrany")
-        await accept(key, request, lambda src: jobs.submit_lyrics(key, src, duration, language, background), background)
+        await accept(key, request, lambda src: jobs.submit_lyrics(key, src, duration, language, background, model), background)
         return JSONResponse(jobs.describe_lyrics(key), 202)
 
     @app.delete("/lyrics/{key}", status_code=204)

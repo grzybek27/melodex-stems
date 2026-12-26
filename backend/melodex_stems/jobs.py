@@ -58,6 +58,7 @@ class Job:
     kind: str = "stems"         # stems | lyrics
     background: bool = False
     language: str = ""
+    model: str = lyrics_model.DEFAULT   # tylko teksty
     preempted: bool = False     # ustąpiło zadaniu ręcznemu, wróci do kolejki
     proc: subprocess.Popen | None = None
 
@@ -162,9 +163,10 @@ class JobManager:
         """True, gdy przyjęto; False, gdy takie zadanie już trwa (równoległe żądanie)."""
         return self._enqueue(key, Job(key, self.store.config, source, title, artist, duration))
 
-    def submit_lyrics(self, key: str, source: Path, duration: float, language: str, background: bool) -> bool:
+    def submit_lyrics(self, key: str, source: Path, duration: float, language: str, background: bool,
+                      model: str = lyrics_model.DEFAULT) -> bool:
         return self._enqueue(lyrics_name(key), Job(key, self.store.config, source, duration=duration, kind="lyrics",
-                                                   language=language, background=background))
+                                                   language=language, background=background, model=model))
 
     def promote(self, key: str) -> None:
         """Ręczne zlecenie utworu, który czeka w tle: od teraz jest zadaniem ręcznym."""
@@ -285,7 +287,7 @@ class JobManager:
         work.mkdir()
         out = work / "lyrics.json"
         self._run(job, [sys.executable, "-m", "melodex_stems.recognize", str(job.source), str(out),
-                        str(self.store.model_dir), job.language], track_progress=True)
+                        str(self.store.model_dir), job.model, job.language], track_progress=True)
         with self._cv:
             if job.cancelled:
                 raise RuntimeError("anulowano")
@@ -333,7 +335,8 @@ class JobManager:
                 ["nice", "-n", "10", "taskset", "-c", ",".join(map(str, cpus[:n])), *cmd],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
         # Trzykrotny zapas względem pomiaru: limit ma przerwać zawieszenie, nie wolny procesor.
-        timer = threading.Timer(1800 + 3 * (model if job.kind == "stems" else lyrics_model).CORE_SECONDS * job.duration / n, self._kill, (proc,))
+        cost = model.CORE_SECONDS if job.kind == "stems" else lyrics_model.MODELS[job.model].core_seconds
+        timer = threading.Timer(1800 + 3 * cost * job.duration / n, self._kill, (proc,))
         timer.start()
         tail = b""
         try:

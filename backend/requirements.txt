@@ -4,3 +4,4 @@ fastapi>=0.115,<1
 uvicorn>=0.30,<1
 transcribe-cpp==0.6.0
 transcribe-cpp-native==0.6.0
+faster-whisper==1.2.1

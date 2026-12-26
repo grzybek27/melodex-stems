@@ -101,11 +101,11 @@ if ! runuser -u melodex-stems -- env HOME="$APP/data" "$APP/venv/bin/python" -B 
   tail -n 15 "$STAGE/model.log" >&2; msg_error "Nie udało się pobrać modelu"; exit 1
 fi
 msg_ok "Model pobrany"
-msg_info "Pobieranie modelu tekstów Cohere Transcribe 2.0 (ok. 2,4 GB)"
+msg_info "Pobieranie modeli tekstów Cohere Transcribe 2.0 i Whisper large-v3 (ok. 5,4 GB)"
 if ! runuser -u melodex-stems -- env HOME="$APP/data" "$APP/venv/bin/python" -B -m melodex_stems.lyrics_model "$APP/data/models" &>"$STAGE/model.log"; then
-  tail -n 15 "$STAGE/model.log" >&2; msg_error "Nie udało się pobrać modelu tekstów"; exit 1
+  tail -n 15 "$STAGE/model.log" >&2; msg_error "Nie udało się pobrać modeli tekstów"; exit 1
 fi
-msg_ok "Model tekstów pobrany (suma kontrolna zgodna)"
+msg_ok "Modele tekstów pobrane (sumy kontrolne zgodne)"
 cd /
 
 msg_info "Podmiana aplikacji"
