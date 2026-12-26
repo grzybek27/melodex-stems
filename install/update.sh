@@ -109,7 +109,7 @@ main() {
   if [[ "$mode" == --check ]]; then printf ' Wersja w pliku: %s, zainstalowana: %s\n' "$latest" "$current"; return; fi
   env "$SRC_VAR=$pkg" bash "$WORK/install/$NAME-install.sh" update </dev/null || {
     printf '%s\n' "$commit" > "$APP/update-failed"
-    die "Aktualizacja nie powiodła się, działa poprzednia wersja (szczegóły wyżej)"
+    die "Aktualizacja nie powiodła się, działa poprzednia wersja"
   }
   rm -f "$APP/update-failed"
   if [[ -n "$commit" ]]; then printf '%s\n' "$commit" > "$COMMIT_FILE"; fi   # dopiero po udanej aktualizacji

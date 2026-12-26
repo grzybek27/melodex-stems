@@ -54,7 +54,7 @@ Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokal
 - Aktualizacja: w konsoli kontenera wpisz `update` (samo sprawdzenie: `update --check`) albo na hoście użyj polecenia instalacji
   z dopiskiem ` -- update <CTID>`. Model, wyniki i ustawienia zostają, a gdy aktualizacja się nie uda albo zostanie przerwana, wraca poprzednia wersja.
   `update` zawsze sprawdza gałąź `main`, wypisuje nowe zmiany i instaluje je wszystkie, także te sprzed kolejnego wydania.
-- Automatycznie: w Ustawieniach Melodexa, w kategorii Aktualizacje. Kontener separacji kończy najpierw zlecone zadania.
+- Automatycznie: w Ustawieniach Melodexa, w kategorii System. Kontener separacji kończy najpierw zlecone zadania.
 - Logi w kontenerze: `journalctl -u melodex-stems`. Stan: `curl --unix-socket /srv/melodex-stems/stems.sock http://localhost/status`.
 - Przerwana instalacja lub utracone połączenie: polecenie instalacji z dopiskiem ` -- repair <CTID>`. Po ręcznym usunięciu kontenera separacji wystarczy uruchomić instalację od nowa.
 - **Połączenie wiąże Melodexa z tym hostem.** Proxmox nie migruje kontenerów z takim katalogiem i nie robi ich migawek. Przed przeniesieniem
