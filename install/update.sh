@@ -13,6 +13,7 @@ APP=/opt/melodex-stems
 SRC_VAR=STEMS_SRC
 REPO="${UPDATE_REPO:-grzybek27/melodex-stems}"
 BRANCH="${UPDATE_BRANCH:-main}"
+COMMIT_FILE="$APP/backend/COMMIT"  # w backend: każda podmiana kodu go usuwa, a wycofanie przywraca
 
 YW=$'\033[33m'; GN=$'\033[1;92m'; RD=$'\033[01;31m'; CL=$'\033[m'
 msg_info()  { printf ' %s⏳%s %s...\n' "$YW" "$CL" "$1"; }
@@ -56,7 +57,7 @@ main() {
     commit=$(ref_commit "$refs" "refs/heads/$BRANCH")
     [[ -n "$commit" ]] || die "Repozytorium github.com/$REPO nie ma gałęzi $BRANCH"
     # Instalacja z wydania nie zapisuje commita: bierzemy go z tagu (dla tagu z opisem z wpisu „^{}”).
-    if [[ -f "$APP/COMMIT" ]]; then installed=$(cat "$APP/COMMIT")
+    if [[ -f "$COMMIT_FILE" ]]; then installed=$(cat "$COMMIT_FILE")
     else installed=$(ref_commit "$refs" "refs/tags/v$current^{}"); installed="${installed:-$(ref_commit "$refs" "refs/tags/v$current")}"; fi
     if [[ "$mode" != --force && "$installed" == "$commit" ]]; then msg_ok "$APP_NAME $current (${commit:0:7}): brak nowych zmian"; return; fi
     if [[ "$installed" != "$commit" ]]; then show_changes "$installed"; fi
@@ -72,7 +73,7 @@ main() {
   latest=$(cat "$WORK/VERSION")
   if [[ "$mode" == --check ]]; then printf ' Wersja w pliku: %s, zainstalowana: %s\n' "$latest" "$current"; return; fi
   env "$SRC_VAR=$pkg" bash "$WORK/install/$NAME-install.sh" update </dev/null || die "Aktualizacja nie powiodła się (komunikat wyżej)"
-  if [[ -n "$commit" ]]; then printf '%s\n' "$commit" > "$APP/COMMIT"; fi   # dopiero po udanej aktualizacji
+  if [[ -n "$commit" ]]; then printf '%s\n' "$commit" > "$COMMIT_FILE"; fi   # dopiero po udanej aktualizacji
   msg_ok "$APP_NAME: $current → $latest${commit:+ (${commit:0:7})}. Dane i ustawienia zachowane."
 }
 
