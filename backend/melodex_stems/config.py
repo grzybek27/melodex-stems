@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 
 def cpu_count() -> int:
