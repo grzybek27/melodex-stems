@@ -26,6 +26,7 @@ LOOK_BACK = 5 * RATE            # cięcie w najcichszym miejscu ostatnich 5 s
 WINDOW = RATE // 10
 GAP = 2.0                       # w takiej przerwie bez słów wierzymy drugiemu przebiegowi
 SAME = 0.6                      # sekundy: tak blisko to samo słowo musi paść w obu przebiegach
+MAX_UNSURE = 0.5                # powyżej tego udziału niepewnych słów tekst jest zmyślony (np. język spoza listy modelu)
 SENTENCE_END = (".", "?", "!", "…")
 
 Word = tuple[float, float, str, bool]    # początek, koniec, słowo, niepewne
@@ -101,7 +102,8 @@ def _plain(word: str) -> str:
 
 
 def merge(first: list[Word], second: list[Word]) -> list[Word]:
-    """Słowa pierwszego przebiegu; drugi uzupełnia luki. Niepewne = nie ma tego słowa w tym miejscu w obu przebiegach."""
+    """Słowa pierwszego przebiegu; drugi uzupełnia luki. Niepewne = nie ma tego słowa w tym miejscu w obu przebiegach.
+    Gdy przebiegi różnią się w większości słów, wynik jest pusty: to nie jest tekst tej piosenki."""
     def confirmed(w: Word, others: list[Word]) -> bool:
         return any(abs(o[0] - w[0]) <= SAME and _plain(o[2]) == _plain(w[2]) for o in others)
 
@@ -110,7 +112,8 @@ def merge(first: list[Word], second: list[Word]) -> list[Word]:
     for lo, hi in edges:
         if hi - lo >= GAP:
             out += [(a, b, text, True) for a, b, text, _ in second if a >= lo and b <= hi]
-    return sorted(out)
+    out.sort()
+    return out if sum(w[3] for w in out) <= MAX_UNSURE * len(out) else []
 
 
 def recognize(pcm: np.ndarray, model_dir: Path, language: str | None = None) -> tuple[list[Word], str | None]:

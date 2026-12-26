@@ -122,15 +122,22 @@ def test_model_checksum_is_enforced(tmp_path, monkeypatch):
 
 
 def test_second_pass_marks_differences_and_fills_gaps():
-    first = [(1.0, 1.4, "Hej,", False), (1.5, 1.9, "sokoły", False), (10.0, 10.4, "tam", False)]
+    same = [(20.0 + i, 20.4 + i, f"s{i}", False) for i in range(6)]
+    first = [(1.0, 1.4, "Hej,", False), (1.5, 1.9, "sokoły", False), (10.0, 10.4, "tam", False), *same]
     second = [(1.2, 1.5, "hej", False), (1.5, 1.9, "sokole", False), (5.0, 5.4, "omijajcie", False),
-              (10.1, 10.5, "Tam.", False), (10.5, 10.9, "góry", False), (14.0, 14.5, "lasy", False)]
+              (10.1, 10.5, "Tam.", False), (10.5, 10.9, "góry", False), (14.0, 14.5, "lasy", False), *same]
     got = merge(first, second)
-    assert [(w[2], w[3]) for w in got] == [("Hej,", False), ("sokoły", True), ("omijajcie", True), ("tam", False),
-                                           ("góry", True), ("lasy", True)]
-    assert merge([], []) == []
-    late = merge([(1.0, 1.4, "raz", False)], [(3.0, 3.4, "raz", False)])      # to samo słowo dalej to inne miejsce
-    assert [w[3] for w in late] == [True, True]
+    assert [(w[2], w[3]) for w in got[:6]] == [("Hej,", False), ("sokoły", True), ("omijajcie", True), ("tam", False),
+                                               ("góry", True), ("lasy", True)]
+    assert got[6:] == same and merge([], []) == []
+
+
+def test_text_is_dropped_when_passes_mostly_disagree():
+    first = [(float(i), i + 0.4, w, False) for i, w in enumerate("raz dwa trzy cztery".split())]
+    half = [*first[:2], (2.0, 2.4, "inne", False), (3.0, 3.4, "słowo", False)]
+    assert [w[3] for w in merge(first, half)] == [False, False, True, True]
+    assert merge(first, [first[0], *((a, b, "bełkot", False) for a, b, _, _ in first[1:])]) == []
+    assert merge(first, [(a + 1.5, b + 1.5, w, False) for a, b, w, _ in first]) == []   # to samo słowo dalej to inne miejsce
 
 
 def test_language_guess():
