@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from melodex_stems import lyrics_model
-from melodex_stems.recognize import PIECE, RATE, SECOND_PIECE, guess_language, merge, pieces, to_lines
+from melodex_stems.recognize import PIECE, RATE, SECOND_PIECE, guess_language, merge, pieces, reliable, to_lines, without_credits
 
 P = {"duration": 2}
 
@@ -68,8 +68,9 @@ def test_validation_and_missing_model(client, audio, app):
     assert client.post("/lyrics/abc", params=P, content=audio).status_code == 422
     assert client.post("/lyrics/1_1", params=P, content=b"BAD").status_code == 202
     assert wait(client, "1_1", "error")["error"] == "Nie udało się rozpoznać tekstu"
-    (app.state.store.model_dir / lyrics_model.FILENAME).unlink()
+    (app.state.store.model_dir / "cohere.bin").unlink()
     assert client.post("/lyrics/1_1", params=P, content=audio).status_code == 503
+    assert client.post("/lyrics/1_1", params={**P, "model": "whisper"}, content=audio).status_code == 202   # drugi model działa dalej
 
 
 def test_manual_job_preempts_background_which_then_finishes(client, audio, app):
@@ -115,10 +116,10 @@ def test_cancel_running_background(client, audio, app):
 def test_model_checksum_is_enforced(tmp_path, monkeypatch):
     src = tmp_path / "zdalny"
     src.write_bytes(b"podmieniony plik")
-    monkeypatch.setattr(lyrics_model, "URL", src.as_uri())
+    monkeypatch.setattr(lyrics_model.urllib.request, "urlopen", lambda url, timeout: src.open("rb"))
     with pytest.raises(SystemExit):
         lyrics_model.fetch(tmp_path)
-    assert not lyrics_model.is_ready(tmp_path) and not list(tmp_path.glob("*.partial"))
+    assert not lyrics_model.MODELS["cohere"].is_ready(tmp_path) and not list(tmp_path.glob("*.partial"))
 
 
 def test_second_pass_marks_differences_and_fills_gaps():
@@ -132,12 +133,34 @@ def test_second_pass_marks_differences_and_fills_gaps():
     assert got[6:] == same and merge([], []) == []
 
 
-def test_text_is_dropped_when_passes_mostly_disagree():
+def test_text_is_dropped_when_most_words_are_unsure():
     first = [(float(i), i + 0.4, w, False) for i, w in enumerate("raz dwa trzy cztery".split())]
-    half = [*first[:2], (2.0, 2.4, "inne", False), (3.0, 3.4, "słowo", False)]
-    assert [w[3] for w in merge(first, half)] == [False, False, True, True]
-    assert merge(first, [first[0], *((a, b, "bełkot", False) for a, b, _, _ in first[1:])]) == []
-    assert merge(first, [(a + 1.5, b + 1.5, w, False) for a, b, w, _ in first]) == []   # to samo słowo dalej to inne miejsce
+    half = merge(first, [*first[:2], (2.0, 2.4, "inne", False), (3.0, 3.4, "słowo", False)])
+    assert [w[3] for w in half] == [False, False, True, True] and reliable(half) == half
+    assert reliable(merge(first, first[:1])) == [] and reliable([]) == []
+    assert all(w[3] for w in merge(first, [(a + 1.5, b + 1.5, w, False) for a, b, w, _ in first]))   # to samo słowo dalej to inne miejsce
+
+
+def test_whisper_phrases_and_credits():
+    words = [(0.0, 0.4, "Znajdę", False), (0.4, 0.8, "dom", False), (0.8, 1.2, "Zaczniesz", False), (1.2, 1.5, "ufać", False)]
+    assert [x["text"] for x in to_lines(words)] == ["Znajdę dom Zaczniesz ufać"]
+    assert [x["text"] for x in to_lines(words, frozenset([0.0, 0.8]))] == ["Znajdę dom", "Zaczniesz ufać"]
+    def phrases(*texts):
+        return [[(0.0, 0.1, w, 1.0) for w in t.split()] for t in texts]
+    song = phrases("Thank you.", "teraz śpij")
+    assert without_credits(song + phrases("Dziękuje za uwagę.", "KONIEC")) == song      # w środku piosenki zostaje
+    assert without_credits(phrases("Napisy stworzone przez społeczność Amara.org")) == []
+
+
+def test_model_can_be_chosen_per_song(client, audio):
+    models = client.get("/status").json()["lyrics_models"]
+    assert [(m["id"], m["ready"]) for m in models] == [("cohere", True), ("whisper", True)]
+    client.post("/lyrics/1_1", params=P, content=audio)
+    client.post("/lyrics/2_2", params={**P, "model": "whisper", "language": "sv"}, content=audio)
+    assert wait(client, "1_1")["result"]["model_id"] == "cohere"
+    assert wait(client, "2_2")["result"]["model_id"] == "whisper"
+    assert client.post("/lyrics/3_3", params={**P, "model": "inny"}, content=audio).status_code == 422
+    assert client.post("/lyrics/3_3", params={**P, "language": "sv"}, content=audio).status_code == 422   # tego języka Cohere nie zna
 
 
 def test_language_guess():

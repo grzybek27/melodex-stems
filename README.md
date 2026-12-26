@@ -5,8 +5,9 @@ Instaluje się jednym skryptem na hoście Proxmox VE, tak jak skrypty community-
 
 - Debian 13, unprivileged LXC; domyślnie 4 rdzenie, 8 GB RAM, 20 GB dysku; karta graficzna nie jest potrzebna
 - Silnik: [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (silnik modeli znanych z Ultimate Vocal Remover)
-- Tekst piosenek: [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) przez [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), z czasem każdej linijki;
-  nagranie jest rozpoznawane dwa razy z innym podziałem, a słowa, w których wyniki się różnią, są oznaczane jako niepewne
+- Tekst piosenek z czasem każdej linijki i oznaczeniem niepewnych słów; model wybiera się w Melodexie przy każdym utworze:
+  - [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) przez [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): domyślny, zwykle najdokładniejszy, 14 języków
+  - [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) przez [faster-whisper](https://github.com/SYSTRAN/faster-whisper): ok. 100 języków
 - **Połączenie z Melodexem tylko lokalne**: gniazdo Unix w katalogu hosta zamontowanym w obu kontenerach.
   Usługa nie otwiera żadnego portu, a kontener nie ma dostępu do biblioteki muzyki (dostaje tylko zlecony plik)
 
@@ -18,7 +19,7 @@ Wymaga działającego kontenera [Melodex](https://github.com/grzybek27/melodex).
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/grzybek27/melodex-stems/main/ct/melodex-stems.sh)"
 ```
 
-Skrypt znajduje Melodexa, tworzy kontener, instaluje PyTorch dla CPU, pobiera modele (ok. 3,3 GB) i łączy oba kontenery.
+Skrypt znajduje Melodexa, tworzy kontener, instaluje PyTorch dla CPU, pobiera modele (ok. 6,4 GB) i łączy oba kontenery.
 Melodex jest przy tym **na chwilę restartowany**.
 
 Bez pytań:
