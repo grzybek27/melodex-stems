@@ -4,6 +4,7 @@
 #   update           pokazuje i instaluje wszystkie nowe zmiany z gałęzi main, także niewydane
 #   update --check   tylko pokazuje nowe zmiany
 #   update --force   instaluje ponownie, nawet gdy nie ma zmian
+#   update --auto    dla systemd: aktualizacja z panelu Melodexa
 # UPDATE_REPO=właściciel/repo zmienia repozytorium, UPDATE_BRANCH gałąź, UPDATE_SRC=plik.tar.gz instaluje z pliku.
 set -Eeuo pipefail
 
@@ -40,12 +41,43 @@ else:
 ' "$1" <<<"$feed" 2>/dev/null || true
 }
 
+# --- aktualizacja z panelu: na prośbę Melodexa (systemd: melodex-stems-update) ---
+report() {  # report stan komunikat -> plik, który pokazuje panel
+  python3 -I - "$APP/update-status.json" "$1" "$2" <<'EOF'
+import json, os, sys, time
+path, state, message = sys.argv[1:]
+with open(path + ".part", "w", encoding="utf-8") as f:
+    json.dump({"state": state, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "message": message}, f, ensure_ascii=False)
+os.chmod(path + ".part", 0o644)
+os.replace(path + ".part", path)
+EOF
+}
+
+auto() {
+  local data="$APP/data" now skip="" out state=ok n=0
+  now="$data/update-now"
+  [[ -e "$now" ]] || return 0
+  grep -qsx manual "$now" || skip=1
+  rm -f "$now"   # najpierw, bo dopóki plik istnieje, systemd uruchamia aktualizację od nowa
+  # Aktualizacja przerwałaby separację, więc czekamy, aż skończą się zlecone zadania (najwyżej 6 godzin).
+  while [[ "$(curl -fsS --max-time 10 --unix-socket /srv/melodex-stems/stems.sock http://localhost/status 2>/dev/null)" == *'"busy":true'* ]]; do
+    if (( n++ == 0 )); then report waiting "Czeka na koniec zadań"; fi
+    if (( n > 360 )); then report error "Kontener separacji był zajęty przez 6 godzin. Spróbuję następnym razem"; return 0; fi
+    sleep 60
+  done
+  report running "Trwa aktualizacja"
+  out=$(UPDATE_SKIP_FAILED=$skip bash /usr/bin/update 2>&1) || state=error
+  printf '%s\n' "$out"   # całość: journalctl -u $NAME-update
+  report "$state" "$(sed -E 's/\x1b\[[0-9;]*m//g; s/^[^[:alnum:]]+//' <<<"$out" | grep . | tail -1)"
+}
+
 main() {
   local mode="${1:-}" current latest pkg refs commit="" installed=""
   umask 022  # pliki z paczki czyta użytkownik usługi
-  case "$mode" in ""|--check|--force) ;; *) printf 'Użycie: update [--check|--force]\n'; [[ "$mode" == -h || "$mode" == --help ]]; exit ;; esac
+  case "$mode" in ""|--check|--force|--auto) ;; *) printf 'Użycie: update [--check|--force]\n'; [[ "$mode" == -h || "$mode" == --help ]]; exit ;; esac
   [[ $EUID -eq 0 ]] || die "Uruchom jako root"
   current=$(cat "$APP/VERSION" 2>/dev/null) || die "Nie znaleziono instalacji $APP_NAME w $APP"
+  if [[ "$mode" == --auto ]]; then auto; return; fi
   exec 9>"/run/$NAME-update.lock"; flock -n 9 || die "Aktualizacja już trwa"
   WORK=$(mktemp -d); trap 'rm -rf "${WORK:?}"' EXIT
   pkg="$WORK/$NAME.tar.gz"
@@ -60,6 +92,9 @@ main() {
     if [[ -f "$COMMIT_FILE" ]]; then installed=$(cat "$COMMIT_FILE")
     else installed=$(ref_commit "$refs" "refs/tags/v$current^{}"); installed="${installed:-$(ref_commit "$refs" "refs/tags/v$current")}"; fi
     if [[ "$mode" != --force && "$installed" == "$commit" ]]; then msg_ok "$APP_NAME $current (${commit:0:7}): brak nowych zmian"; return; fi
+    if [[ -n "${UPDATE_SKIP_FAILED:-}" && "$mode" != --force && "$(cat "$APP/update-failed" 2>/dev/null)" == "$commit" ]]; then
+      die "Zmiana ${commit:0:7} nie dała się wcześniej zainstalować. Czekam na następną"
+    fi
     if [[ "$installed" != "$commit" ]]; then show_changes "$installed"; fi
     if [[ "$mode" == --check ]]; then printf ' Aby zainstalować, wpisz: update\n'; return; fi
     msg_info "Pobieranie $APP_NAME (${commit:0:7})"
@@ -72,7 +107,11 @@ main() {
   tar -xzf "$pkg" -C "$WORK" "install/$NAME-install.sh" VERSION 2>/dev/null || die "Uszkodzona paczka"
   latest=$(cat "$WORK/VERSION")
   if [[ "$mode" == --check ]]; then printf ' Wersja w pliku: %s, zainstalowana: %s\n' "$latest" "$current"; return; fi
-  env "$SRC_VAR=$pkg" bash "$WORK/install/$NAME-install.sh" update </dev/null || die "Aktualizacja nie powiodła się (komunikat wyżej)"
+  env "$SRC_VAR=$pkg" bash "$WORK/install/$NAME-install.sh" update </dev/null || {
+    printf '%s\n' "$commit" > "$APP/update-failed"
+    die "Aktualizacja nie powiodła się, działa poprzednia wersja (szczegóły wyżej)"
+  }
+  rm -f "$APP/update-failed"
   if [[ -n "$commit" ]]; then printf '%s\n' "$commit" > "$COMMIT_FILE"; fi   # dopiero po udanej aktualizacji
   msg_ok "$APP_NAME: $current → $latest${commit:+ (${commit:0:7})}. Dane i ustawienia zachowane."
 }

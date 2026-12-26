@@ -149,6 +149,29 @@ systemctl restart melodex-stems
 if ! service_answers; then journalctl -u melodex-stems -n 30 --no-pager; msg_error "Usługa nie odpowiada"; exit 1; fi
 if [[ -n "$OLD" ]]; then rm -rf "$OLD"; OLD=""; fi
 install -m 755 "$STAGE/install/update.sh" /usr/bin/update   # polecenie „update” w konsoli kontenera
+# Aktualizacja z panelu. Usługa strony nie ma praw roota: zostawia plik, a systemd uruchamia `update --auto`.
+cat > /etc/systemd/system/melodex-stems-update.service <<'EOF'
+[Unit]
+Description=Aktualizacja Melodex Stems
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/bin/update --auto
+EOF
+cat > /etc/systemd/system/melodex-stems-update.path <<EOF
+[Unit]
+Description=Aktualizacja Melodex Stems: prośba z panelu
+
+[Path]
+PathExists=$APP/data/update-now
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable -q melodex-stems-update.path
+systemctl restart melodex-stems-update.path
 msg_ok "Usługa separacji działa (gniazdo $SOCK)"
 
 apt-get -y -qq autoclean >/dev/null

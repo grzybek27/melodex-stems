@@ -108,9 +108,24 @@ def test_cache_trim_keeps_recent_and_clear(client, audio, app, monkeypatch):
 
 def test_status_shape(client):
     s = client.get("/status").json()
-    assert set(s) == {"version", "config", "model", "lyrics_model", "system", "jobs"}
+    assert set(s) == {"version", "config", "model", "lyrics_model", "system", "jobs", "update"}
     assert s["system"]["cpus"] >= 1 and s["system"]["disk"]["total"] > 0
     assert s["model"]["ready"] is True and s["model"]["license"] == "MIT"
+
+
+def test_update_request(client, audio):
+    flag = client.app.state.store.data_dir / "update-now"
+    assert client.get("/status").json()["update"] | {"commit": None} == {"commit": None, "busy": False, "pending": False, "last": None}
+    assert client.post("/update").status_code == 202 and flag.read_text() == "auto\n"
+    client.post("/update?manual=true")
+    assert flag.read_text() == "manual\n"
+    client.post("/update")
+    assert flag.read_text() == "manual\n"  # nocna prośba nie osłabia ręcznej
+    client.app.state.delay["s"] = 30
+    client.post("/jobs/1_1", content=audio, params=P)
+    wait(client, "1_1", "processing")
+    assert client.get("/status").json()["update"]["busy"] is True and '"busy":true' in client.get("/status").text  # tak szuka update.sh
+    client.delete("/jobs/1_1")
 
 
 def test_reorder_right_after_cancel(client, audio):

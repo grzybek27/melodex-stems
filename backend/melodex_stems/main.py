@@ -1,12 +1,14 @@
 """Wewnętrzne API separacji. Słucha WYŁĄCZNIE na gnieździe Unix (bez portu TCP); rozmawia z nim tylko Melodex."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import shutil
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
@@ -20,6 +22,8 @@ from .jobs import STEMS, JobManager, NoSpace, TooBusy
 
 MAX_UPLOAD = 2 * 1024 ** 3
 _KEY = re.compile(r"^\d{1,18}_\d{1,18}$")
+APP = Path(__file__).resolve().parents[2]
+UPDATE_HOURS = 8  # po tym czasie „trwa” znaczy, że aktualizację coś przerwało (samo czekanie na zadania: do 6 godzin)
 _MIME = {"mp3": "audio/mpeg", "flac": "audio/flac"}
 
 
@@ -31,10 +35,30 @@ def _memory() -> dict:
     return {"total": info["MemTotal"], "available": info.get("MemAvailable", info["MemFree"])}
 
 
+def _last_update() -> dict | None:
+    """Wynik ostatniej aktualizacji zapisany przez `update --auto`."""
+    try:
+        data = json.loads((APP / "update-status.json").read_text("utf-8"))
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(data["at"].replace("Z", "+00:00"))
+        if data["state"] in ("running", "waiting") and age.total_seconds() > UPDATE_HOURS * 3600:
+            return {**data, "state": "error", "message": "Aktualizacja została przerwana"}
+        return {k: data[k] for k in ("state", "at", "message")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _commit() -> str | None:
+    try:
+        return (APP / "backend" / "COMMIT").read_text("ascii").strip()[:7] or None
+    except (OSError, ValueError):
+        return None
+
+
 def create_app(data_dir: Path | None = None) -> FastAPI:
     logging.basicConfig(level=logging.INFO)
     store = Store(data_dir or Path(os.environ.get("STEMS_DATA_DIR", "/opt/melodex-stems/data")))
     jobs = JobManager(store)
+    update_now = store.data_dir / "update-now"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -60,7 +84,17 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "lyrics_model": {**lyrics_model.INFO, "ready": lyrics_model.is_ready(store.model_dir)},
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
+            "update": {"commit": _commit(), "busy": jobs.busy(), "pending": update_now.exists(), "last": _last_update()},
         }
+
+    @app.post("/update", status_code=202)
+    def request_update(manual: bool = False):
+        """Zostawia znacznik dla systemd, które jako root uruchamia `update --auto` (install/update.sh)."""
+        if manual or not update_now.exists():
+            part = update_now.with_suffix(".part")
+            part.write_text("manual\n" if manual else "auto\n", "ascii")
+            part.replace(update_now)
+        return {"pending": True}
 
     @app.put("/config")
     def put_config(changes: dict = Body(...)):

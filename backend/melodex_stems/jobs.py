@@ -133,6 +133,11 @@ class JobManager:
         path = folder / meta["files"][stem]["name"]
         return path if path.is_file() else None
 
+    def busy(self) -> bool:
+        """Czy trwają zadania zlecone ręcznie. Zadania w tle Melodex zleci po aktualizacji ponownie."""
+        with self._cv:
+            return any(j.status in ("queued", "processing") and not j.background for j in self._jobs.values())
+
     def stats(self) -> dict:
         with self._cv:
             active = next((j for j in self._jobs.values() if j.status == "processing"), None)
