@@ -24,6 +24,8 @@ MAX_UPLOAD = 2 * 1024 ** 3
 _KEY = re.compile(r"^\d{1,18}_\d{1,18}$")
 APP = Path(__file__).resolve().parents[2]
 UPDATE_HOURS = 8  # po tym czasie „trwa” znaczy, że aktualizację coś przerwało (samo czekanie na zadania: do 6 godzin)
+LOG_BYTES = 64 * 1024
+COLORS = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[^\S\n]*\r(?=\n)|[\x00-\x08\x0b-\x1f\x7f]")
 _MIME = {"mp3": "audio/mpeg", "flac": "audio/flac"}
 
 
@@ -52,6 +54,20 @@ def _commit() -> str | None:
         return (APP / "backend" / "COMMIT").read_text("ascii").strip()[:7] or None
     except (OSError, ValueError):
         return None
+
+
+def _log_tail() -> str:
+    """Koniec dziennika z `update`, od pełnej linii i bez kolorów konsoli."""
+    try:
+        with open(APP / "update.log", "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - LOG_BYTES))
+            raw = f.read()
+    except OSError:
+        return ""
+    if size > LOG_BYTES:
+        raw = raw.partition(b"\n")[2]
+    return COLORS.sub("", raw.decode("utf-8", "replace"))
 
 
 def create_app(data_dir: Path | None = None) -> FastAPI:
@@ -97,6 +113,11 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             part.write_text("manual\n" if manual else "auto\n", "ascii")
             part.replace(update_now)
         return {"pending": True}
+
+    @app.get("/update/log")
+    def update_log():
+        """Przebieg ostatnich aktualizacji, także tych z konsoli."""
+        return {"text": _log_tail()}
 
     @app.put("/config")
     def put_config(changes: dict = Body(...)):

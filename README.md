@@ -53,6 +53,7 @@ Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokal
 
 - Aktualizacja: w konsoli kontenera wpisz `update` (samo sprawdzenie: `update --check`) albo na hoście użyj polecenia instalacji
   z dopiskiem ` -- update <CTID>`. Model, wyniki i ustawienia zostają, a gdy aktualizacja się nie uda albo zostanie przerwana, wraca poprzednia wersja.
+  Przebieg ostatnich aktualizacji: `update --log` albo w Melodexie Ustawienia → System → „Pokaż przebieg”.
   `update` zawsze sprawdza gałąź `main`, wypisuje nowe zmiany i instaluje je wszystkie, także te sprzed kolejnego wydania.
 - Automatycznie: w Ustawieniach Melodexa, w kategorii System. Kontener separacji kończy najpierw zlecone zadania.
 - Logi w kontenerze: `journalctl -u melodex-stems`. Stan: `curl --unix-socket /srv/melodex-stems/stems.sock http://localhost/status`.
