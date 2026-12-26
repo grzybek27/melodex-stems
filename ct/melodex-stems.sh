@@ -237,7 +237,7 @@ collect_settings() {
 run_installer() {  # run_installer CTID install|update
   pct push "$1" "$SRC" /root/melodex-stems.tar.gz
   pct push "$1" "$WORK/install/melodex-stems-install.sh" /root/melodex-stems-install.sh
-  pct exec "$1" -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash /root/melodex-stems-install.sh "$2"
+  pct exec "$1" -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin STEMS_SRC=/root/melodex-stems.tar.gz bash /root/melodex-stems-install.sh "$2"
   pct exec "$1" -- rm -f /root/melodex-stems-install.sh
 }
 wait_for_network() {
