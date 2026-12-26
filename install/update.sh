@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Melodex Stems — aktualizacja z konsoli kontenera: wpisz `update` (jak w community-scripts).
 # Instalator kopiuje ten plik do /usr/bin/update.
-#   update           najnowsze wydanie z GitHuba; nic nie robi, gdy wersja jest aktualna
-#   update --check   tylko sprawdza
-#   update --force   instaluje ponownie najnowsze wydanie
-# UPDATE_REPO=właściciel/repo zmienia repozytorium, UPDATE_SRC=plik.tar.gz instaluje z pliku.
+#   update           pokazuje i instaluje wszystkie nowe zmiany z gałęzi main, także niewydane
+#   update --check   tylko pokazuje nowe zmiany
+#   update --force   instaluje ponownie, nawet gdy nie ma zmian
+# UPDATE_REPO=właściciel/repo zmienia repozytorium, UPDATE_BRANCH gałąź, UPDATE_SRC=plik.tar.gz instaluje z pliku.
 set -Eeuo pipefail
 
 APP_NAME="Melodex Stems"
@@ -12,21 +12,36 @@ NAME=melodex-stems
 APP=/opt/melodex-stems
 SRC_VAR=STEMS_SRC
 REPO="${UPDATE_REPO:-grzybek27/melodex-stems}"
+BRANCH="${UPDATE_BRANCH:-main}"
 
 YW=$'\033[33m'; GN=$'\033[1;92m'; RD=$'\033[01;31m'; CL=$'\033[m'
 msg_info()  { printf ' %s⏳%s %s...\n' "$YW" "$CL" "$1"; }
 msg_ok()    { printf ' %s✔️ %s %s\n' "$GN" "$CL" "$1"; }
 die()       { printf ' %s✖️ %s %s\n' "$RD" "$CL" "$1" >&2; exit 1; }
 
-latest_version() {  # wersja z adresu, na który przekierowuje „latest”: bez limitów API GitHuba
-  local url
-  url=$(curl -fsSLI --retry 2 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || return 1
-  [[ "$url" =~ /releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
-  printf '%s' "${BASH_REMATCH[1]}"
+# Najnowszy kod z gałęzi main, a nie tylko wydania. Adresy bez limitów API GitHuba i bez pamięci podręcznej CDN.
+remote_refs() { curl -fsS --retry 2 --max-time 30 "https://github.com/$REPO.git/info/refs?service=git-upload-pack" | tr -d '\000'; }
+ref_commit() { sed -n "s#^[0-9a-f]\{4\}\([0-9a-f]\{40\}\) $2\$#\1#p" <<<"$1"; }   # ref_commit "lista" refs/…
+
+show_changes() {  # show_changes [zainstalowany commit]: lista zmian od najnowszej; GitHub podaje najwyżej 20
+  local feed; feed=$(curl -fsSL --retry 2 --max-time 30 "https://github.com/$REPO/commits/$BRANCH.atom") || return 0
+  LC_ALL=C.UTF-8 python3 -I -c '
+import sys, xml.etree.ElementTree as ET
+atom, installed = "{http://www.w3.org/2005/Atom}", sys.argv[1]
+print(" Nowe zmiany:")
+for entry in ET.fromstring(sys.stdin.buffer.read()).iter(atom + "entry"):
+    if installed and entry.findtext(atom + "id").endswith(installed):
+        break
+    title = "".join(c for c in " ".join(entry.findtext(atom + "title").split()) if c.isprintable())
+    print("  •", entry.findtext(atom + "updated")[:10], title)
+else:
+    print("  … i wcześniejsze")
+' "$1" <<<"$feed" 2>/dev/null || true
 }
 
 main() {
-  local mode="${1:-}" current latest pkg
+  local mode="${1:-}" current latest pkg refs commit="" installed=""
+  umask 022  # pliki z paczki czyta użytkownik usługi
   case "$mode" in ""|--check|--force) ;; *) printf 'Użycie: update [--check|--force]\n'; [[ "$mode" == -h || "$mode" == --help ]]; exit ;; esac
   [[ $EUID -eq 0 ]] || die "Uruchom jako root"
   current=$(cat "$APP/VERSION" 2>/dev/null) || die "Nie znaleziono instalacji $APP_NAME w $APP"
@@ -37,19 +52,28 @@ main() {
   if [[ -n "${UPDATE_SRC:-}" ]]; then
     cp "$UPDATE_SRC" "$pkg" || die "Nie można odczytać pliku: $UPDATE_SRC"
   else
-    latest=$(latest_version) || die "Nie udało się sprawdzić wydań github.com/$REPO (brak sieci, brak wydania albo repozytorium jest prywatne)"
-    if [[ "$mode" != --force ]] && [[ "$(printf '%s\n' "$current" "$latest" | sort -V | tail -1)" == "$current" ]]; then
-      msg_ok "$APP_NAME $current: aktualna wersja"; return
-    fi
-    if [[ "$mode" == --check ]]; then printf ' Dostępna wersja %s (zainstalowana %s). Aby zaktualizować, wpisz: update\n' "$latest" "$current"; return; fi
-    msg_info "Pobieranie $APP_NAME $latest (zainstalowana $current)"
-    curl -fsSL --retry 2 "https://github.com/$REPO/releases/download/v$latest/$NAME.tar.gz" -o "$pkg" || die "Nie udało się pobrać paczki $latest"
+    refs=$(remote_refs) || die "Nie udało się sprawdzić zmian na github.com/$REPO (brak sieci albo repozytorium jest prywatne)"
+    commit=$(ref_commit "$refs" "refs/heads/$BRANCH")
+    [[ -n "$commit" ]] || die "Repozytorium github.com/$REPO nie ma gałęzi $BRANCH"
+    # Instalacja z wydania nie zapisuje commita: bierzemy go z tagu (dla tagu z opisem z wpisu „^{}”).
+    if [[ -f "$APP/COMMIT" ]]; then installed=$(cat "$APP/COMMIT")
+    else installed=$(ref_commit "$refs" "refs/tags/v$current^{}"); installed="${installed:-$(ref_commit "$refs" "refs/tags/v$current")}"; fi
+    if [[ "$mode" != --force && "$installed" == "$commit" ]]; then msg_ok "$APP_NAME $current (${commit:0:7}): brak nowych zmian"; return; fi
+    if [[ "$installed" != "$commit" ]]; then show_changes "$installed"; fi
+    if [[ "$mode" == --check ]]; then printf ' Aby zainstalować, wpisz: update\n'; return; fi
+    msg_info "Pobieranie $APP_NAME (${commit:0:7})"
+    curl -fsSL --retry 2 "https://github.com/$REPO/archive/$commit.tar.gz" -o "$WORK/src.tar.gz" || die "Nie udało się pobrać kodu ${commit:0:7}"
+    mkdir "$WORK/src"
+    tar -xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1 --no-same-owner || die "Uszkodzone archiwum z GitHuba"
+    bash "$WORK/src/tools/package.sh" >/dev/null || die "Nie udało się zbudować paczki"
+    mv "$WORK/src/dist/$NAME.tar.gz" "$pkg"
   fi
   tar -xzf "$pkg" -C "$WORK" "install/$NAME-install.sh" VERSION 2>/dev/null || die "Uszkodzona paczka"
   latest=$(cat "$WORK/VERSION")
   if [[ "$mode" == --check ]]; then printf ' Wersja w pliku: %s, zainstalowana: %s\n' "$latest" "$current"; return; fi
   env "$SRC_VAR=$pkg" bash "$WORK/install/$NAME-install.sh" update </dev/null || die "Aktualizacja nie powiodła się (komunikat wyżej)"
-  msg_ok "$APP_NAME: $current → $latest. Dane i ustawienia zachowane."
+  if [[ -n "$commit" ]]; then printf '%s\n' "$commit" > "$APP/COMMIT"; fi   # dopiero po udanej aktualizacji
+  msg_ok "$APP_NAME: $current → $latest${commit:+ (${commit:0:7})}. Dane i ustawienia zachowane."
 }
 
 main "$@"

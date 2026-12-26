@@ -52,6 +52,7 @@ Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokal
 
 - Aktualizacja: w konsoli kontenera wpisz `update` (samo sprawdzenie: `update --check`) albo na hoście użyj polecenia instalacji
   z dopiskiem ` -- update <CTID>`. Model, wyniki i ustawienia zostają, a gdy aktualizacja się nie uda albo zostanie przerwana, wraca poprzednia wersja.
+  `update` zawsze sprawdza gałąź `main`, wypisuje nowe zmiany i instaluje je wszystkie, także te sprzed kolejnego wydania.
 - Logi w kontenerze: `journalctl -u melodex-stems`. Stan: `curl --unix-socket /srv/melodex-stems/stems.sock http://localhost/status`.
 - Przerwana instalacja lub utracone połączenie: polecenie instalacji z dopiskiem ` -- repair <CTID>`. Po ręcznym usunięciu kontenera separacji wystarczy uruchomić instalację od nowa.
 - **Połączenie wiąże Melodexa z tym hostem.** Proxmox nie migruje kontenerów z takim katalogiem i nie robi ich migawek. Przed przeniesieniem
@@ -71,7 +72,7 @@ tools/package.sh                   buduje dist/
 ```
 
 Nowe wydanie: podnieś `VERSION` w `backend/melodex_stems/config.py`, potem `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-Instalator zawsze pobiera najnowsze wydanie.
+Nowa instalacja pobiera najnowsze wydanie, a `update` najnowszy kod z `main`. Dlatego na `main` trafia tylko sprawdzony kod.
 
 ## Licencja
 

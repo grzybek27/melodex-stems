@@ -9,7 +9,8 @@
 #   bash melodex-stems.sh update <CTID>     # aktualizacja bez pytań
 #   bash melodex-stems.sh repair <CTID>     # dokończenie przerwanej instalacji, ponowne połączenie
 #
-# Źródła, w tej kolejności: STEMS_SRC (ścieżka .tar.gz), melodex-stems.tar.gz obok skryptu, STEMS_SRC_URL,
+# Aktualizacja instaluje najnowszy kod z gałęzi main (STEMS_BRANCH=gałąź ją zmienia), także zmiany jeszcze niewydane.
+# Źródła nowej instalacji, w tej kolejności: STEMS_SRC (ścieżka .tar.gz), melodex-stems.tar.gz obok skryptu, STEMS_SRC_URL,
 # a domyślnie najnowsze wydanie z GitHuba (STEMS_REPO=właściciel/repo zmienia repozytorium).
 #
 # Tryb nieinteraktywny:
@@ -26,6 +27,7 @@ TAG="melodex-stems"
 LINK_BASE=/var/lib/melodex-stems
 LINK=/srv/melodex-stems
 REPO="${STEMS_REPO:-grzybek27/melodex-stems}"
+BRANCH="${STEMS_BRANCH:-main}"  # skąd biorą się aktualizacje; nowa instalacja używa najnowszego wydania
 # Uruchomiony z pliku czy przez bash -c "$(curl …)"? W drugim przypadku nie ma katalogu skryptu ani $0.
 if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SELF="bash $0"
@@ -127,8 +129,21 @@ on_exit() {
 }
 
 # --- źródła --------------------------------------------------------------------------------
+work_dir() { [[ -n "${WORK:-}" ]] || { WORK=$(mktemp -d); trap on_exit EXIT; }; }
+own_source() { [[ -n "${STEMS_SRC:-}${STEMS_SRC_URL:-}" || ( -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/melodex-stems.tar.gz" ) ]]; }   # wskazana paczka zamiast GitHuba
+fetch_updater() {  # aktualizacje zawsze z gałęzi main, tym samym skryptem na hoście i w konsoli kontenera
+  curl -fsSL --retry 2 "https://raw.githubusercontent.com/$REPO/$BRANCH/install/update.sh" -o "$WORK/update.sh" || die "Nie udało się pobrać skryptu aktualizacji z github.com/$REPO"
+}
+update_from_main() {  # update_from_main [--force]: aktualizuje kontener $CTID
+  fetch_updater
+  pct push "$CTID" "$WORK/update.sh" /root/melodex-stems-update.sh
+  pct exec "$CTID" -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    UPDATE_REPO="$REPO" UPDATE_BRANCH="$BRANCH" bash /root/melodex-stems-update.sh "$@" </dev/null || die "Kontener $CTID nie został zaktualizowany (komunikat wyżej)"
+  pct exec "$CTID" -- rm -f /root/melodex-stems-update.sh
+}
+
 resolve_source() {
-  WORK=$(mktemp -d); trap on_exit EXIT
+  work_dir
   if [[ -n "${STEMS_SRC:-}" ]]; then SRC="$STEMS_SRC"
   elif [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/melodex-stems.tar.gz" ]]; then SRC="$SCRIPT_DIR/melodex-stems.tar.gz"
   else
@@ -287,8 +302,13 @@ do_install() {
 do_update() {
   grep -q running <<<"$(pct status "$CTID")" || pct start "$CTID"
   wait_for_network
-  run_installer "$CTID" update
-  msg_ok "Zaktualizowano do $VERSION. Modele, wyniki i ustawienia zachowane."
+  if ! own_source && pct exec "$CTID" -- test -f /opt/melodex-stems/VERSION; then
+    if [[ -n "${UNFINISHED:-}" ]]; then update_from_main --force; else update_from_main; fi   # naprawa instaluje od nowa także bez zmian
+  else   # wskazana paczka albo niedokończona instalacja
+    resolve_source
+    run_installer "$CTID" update
+    msg_ok "Zaktualizowano do $VERSION. Modele, wyniki i ustawienia zachowane."
+  fi
   local mct; mct=$(link_target "$CTID")
   if [[ -z "${UNFINISHED:-}" && -n "$mct" && -z "$(melodex_mount "$mct")" ]]; then
     printf ' %s⚠️  Kontener nie jest połączony z Melodexem. Połącz go: %s repair %s%s\n' "$YW" "$SELF" "$CTID" "$CL"
@@ -327,12 +347,12 @@ do_unlink() {
 update_here() {
   [[ -d /opt/melodex-stems ]] || die "Tu nie ma Melodex Stems ani Proxmox VE. Instalacja: uruchom to polecenie w konsoli hosta Proxmox. Aktualizacja: na hoście albo w konsoli kontenera separacji."
   command -v curl >/dev/null || die "Brak programu curl. Zainstaluj go: apt-get update && apt-get install -y curl"
-  if [[ -x /usr/bin/update ]]; then UPDATE_REPO="$REPO" exec /usr/bin/update; fi
-  # Wersja 1.0.0 nie miała polecenia „update”: bierzemy je z najnowszej paczki, a instalator doda je na stałe.
+  # Zawsze skrypt z main: ten z wersji 1.2.1 i starszych widzi tylko wydania, a 1.0.0 nie ma go wcale.
   header
-  resolve_source
-  tar -xzf "$SRC" -C "$WORK" install/update.sh 2>/dev/null || die "Paczka nie zawiera install/update.sh"
-  UPDATE_SRC="$SRC" bash "$WORK/install/update.sh" || exit 1
+  work_dir
+  if own_source; then resolve_source; UPDATE_SRC="$SRC"; export UPDATE_SRC; fi
+  fetch_updater
+  UPDATE_REPO="$REPO" UPDATE_BRANCH="$BRANCH" bash "$WORK/update.sh" || exit 1
 }
 
 main() {
@@ -344,13 +364,14 @@ main() {
   if ! command -v pveversion >/dev/null; then update_here; return; fi
   [[ "$NI" == 1 ]] || command -v whiptail >/dev/null || die "Brak whiptail"
   header
-  resolve_source
-  msg_ok "Paczka $APP $VERSION"
+  work_dir
   if [[ -n "${1:-}" ]]; then
     if [[ -n "${2:-}" ]]; then CTID="$2"; require_stems_ct "$CTID"; else pick_stems_ct; fi
     if [[ "$1" == update ]]; then do_update; else do_repair; fi
     return
   fi
+  resolve_source
+  msg_ok "Paczka $APP $VERSION"
   if [[ "$NI" == 1 || -z "$(cts_with_tag "$TAG")" ]]; then do_install; return; fi
 
   local choice

@@ -113,6 +113,7 @@ systemctl stop melodex-stems 2>/dev/null || true
 if [[ -n "$OLD" ]]; then mv "$APP/backend" "$OLD/backend"; else rm -rf "$APP/backend"; fi
 cp -a "$STAGE/backend" "$APP/backend"
 cp "$STAGE/VERSION" "$APP/VERSION"
+rm -f "$APP/COMMIT"   # zapisuje go „update” po sukcesie; bez niego liczy się tag wydania
 chown melodex-stems:melodex-stems "$LINK"; chmod 755 "$LINK"
 msg_ok "Aplikacja w $APP"
 
