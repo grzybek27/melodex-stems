@@ -39,8 +39,19 @@ def test_endpoint(client, audio):
     part = client.get("/jobs/1_7/mix", headers={"Range": "bytes=10-19"})
     assert part.status_code == 206 and part.content == full.content[10:20]
     assert client.get("/jobs/abc/mix").status_code == 422
+    folder = client.app.state.store.results / "1_7"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(folder / "vocals.flac"), "-af", "volume=0.5", "-ac", "2", str(folder / "instrumental_level.flac")], check=True)
+    levelled = client.get("/jobs/1_7/mix_level")
+    assert levelled.status_code == 200 and levelled.content != full.content and client.get("/jobs/1_7/mix").content == full.content
+    (folder / "x.flac").write_bytes(levelled.content)
+    x, half = pcm(folder / "x.flac"), pcm(folder / "instrumental_level.flac")
+    assert max(abs(a - b) for a, b in zip(x[2::4], half[::2])) <= 1       # w torze podkładu jest wyrównany
     assert client.get("/jobs/1_7/vocals").status_code == 200           # dotychczasowa trasa bez zmian
     store = client.app.state.store
     assert list(store.tmp.iterdir()) == [] and set(client.get("/jobs/1_7").json()["files"]) == {"vocals", "instrumental", "instrumental_level"}
+    client.put("/config", json={"level": False})
+    client.post("/jobs/1_8", content=audio, params=P)
+    wait(client, "1_8")
+    assert client.get("/jobs/1_8/mix").status_code == 200 and client.get("/jobs/1_8/mix_level").status_code == 404
     client.delete("/cache")
     assert not list(store.results.iterdir()) and client.get("/jobs/1_7/mix").status_code == 404

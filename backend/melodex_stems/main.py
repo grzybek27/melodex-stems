@@ -107,6 +107,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
             "mix": True,
+            "mix_level": True,
             "update": {"commit": _commit(), "busy": jobs.busy(), "pending": update_now.exists(), "last": _last_update()},
         }
 
@@ -228,13 +229,21 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.api_route("/jobs/{key}/mix", methods=["GET", "HEAD"])
     def get_mix(key: str):
         """Wokal i podkład w jednym pliku z 4 kanałami, dla miksera (mix.py). Przed trasą ogólną {stem}."""
-        vocals, instrumental = (jobs.file(check_key(key), s) for s in PARTS)
+        return mixed(key, "mix", *PARTS)
+
+    @app.api_route("/jobs/{key}/mix_level", methods=["GET", "HEAD"])
+    def get_mix_level(key: str):
+        """To samo z wyrównanym podkładem."""
+        return mixed(key, "mix_level", "vocals", "instrumental_level")
+
+    def mixed(key: str, name: str, *parts: str):
+        vocals, instrumental = (jobs.file(check_key(key), s) for s in parts)
         if vocals is None or instrumental is None:
             raise HTTPException(404, "Brak pliku")
         if shutil.disk_usage(store.data_dir).free < mix.MIN_FREE:
             raise HTTPException(507, "Za mało miejsca na dysku kontenera separacji")
         try:
-            path = mix.ensure(jobs.result_dir(key), vocals, instrumental, store.tmp)
+            path = mix.ensure(jobs.result_dir(key), vocals, instrumental, store.tmp, name)
             jobs.trim_cache()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             log.warning("Plik miksera %s: %s", key, exc)

@@ -11,14 +11,13 @@ import threading
 import uuid
 from pathlib import Path
 
-NAME = "mix.flac"
 MIN_FREE = 1024 ** 3
 _lock = threading.Lock()
 
 
-def ensure(folder: Path, vocals: Path, instrumental: Path, tmp: Path) -> Path:
+def ensure(folder: Path, vocals: Path, instrumental: Path, tmp: Path, name: str = "mix") -> Path:
     """Gotowy plik obok ścieżek; powstaje przy pierwszym użyciu (kilka sekund) i znika razem z nimi."""
-    final = folder / NAME
+    final = folder / f"{name}.flac"
     with _lock:
         if final.is_file():
             return final
