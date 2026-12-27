@@ -103,6 +103,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "model": {**model.INFO, "ready": model.is_ready(store.model_dir)},
             "lyrics_model": ready_models[lyrics_model.DEFAULT],
             "lyrics_models": list(ready_models.values()),
+            "lyrics_words": True,   # linijki tekstu mają czasy słów
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
             "mix": True,

@@ -5,7 +5,7 @@ Instaluje się jednym skryptem na hoście Proxmox VE, tak jak skrypty community-
 
 - Debian 13, unprivileged LXC; domyślnie 4 rdzenie, 8 GB RAM, 20 GB dysku; karta graficzna nie jest potrzebna
 - Silnik: [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (silnik modeli znanych z Ultimate Vocal Remover)
-- Tekst piosenek z czasem każdej linijki i oznaczeniem niepewnych słów; model wybiera się w Melodexie przy każdym utworze:
+- Tekst piosenek z czasem każdej linijki i każdego słowa oraz oznaczeniem niepewnych słów; model wybiera się w Melodexie przy każdym utworze:
   - [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) przez [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): domyślny, zwykle najdokładniejszy, 14 języków
   - [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) przez [faster-whisper](https://github.com/SYSTRAN/faster-whisper): ok. 100 języków
 - **Połączenie z Melodexem tylko lokalne**: gniazdo Unix w katalogu hosta zamontowanym w obu kontenerach.

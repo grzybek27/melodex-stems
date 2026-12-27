@@ -38,7 +38,7 @@ def test_lines_split_on_pauses_and_keep_repeats():
     words = [(a + t, b + t, w, p) for t in (0, 2, 4) for a, b, w, p in chorus]
     lines = to_lines(words)
     assert [x["text"] for x in lines] == ["Hej sokoły"] * 3          # powtórzenia zostają
-    assert lines[1] == {"start": 2.0, "end": 2.9, "text": "Hej sokoły", "unsure": [1]}
+    assert lines[1] == {"start": 2.0, "end": 2.9, "text": "Hej sokoły", "unsure": [1], "words": [[2.0, 2.4, "Hej"], [2.5, 2.9, "sokoły"]]}
     sentence = to_lines([(0, 0.4, "Tak.", False), (0.45, 0.8, "Nie", False), (0.85, 1.1, "wiem", False)])
     assert [x["text"] for x in sentence] == ["Tak.", "Nie wiem"]
 
@@ -48,6 +48,14 @@ def test_long_line_is_split_at_biggest_gap_without_losing_words():
     lines = to_lines(words)
     assert " ".join(x["text"] for x in lines) == " ".join(w[2] for w in words)
     assert len(lines) == 2 and lines[1]["text"].startswith("s9 ")
+    assert all(" ".join(w[2] for w in x["words"]) == x["text"] and (x["words"][0][0], x["words"][-1][1]) == (x["start"], x["end"]) for x in lines)
+
+
+def test_result_saved_before_word_times_still_works(client, app):
+    assert client.get("/status").json()["lyrics_words"] is True
+    old = '{"text": "la la", "lines": [{"start": 0.5, "end": 1.0, "text": "la la"}], "language": null, "model": "dawny"}'
+    (app.state.store.lyrics / "1_1.json").write_text(old, "utf-8")
+    assert "words" not in client.get("/lyrics/1_1").json()["result"]["lines"][0]
 
 
 def test_cycle_cache_and_delete(client, audio, app):

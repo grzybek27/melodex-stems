@@ -79,7 +79,7 @@ def pieces(pcm: np.ndarray, size: int = PIECE) -> list[tuple[int, int]]:
 
 def to_lines(words: list[Word], starts: frozenset[float] = frozenset()) -> list[dict]:
     """Linijki z pauz i interpunkcji; zbyt długie dzielimy w największej pauzie. Niczego nie scalamy ani nie usuwamy.
-    `starts`: początki fraz, które podał sam model."""
+    `starts`: początki fraz, które podał sam model. `words`: czasy słów w tej samej kolejności, do której odnosi się `unsure`."""
     groups: list[list[Word]] = []
     for w in words:
         prev = groups[-1][-1] if groups else None
@@ -90,7 +90,8 @@ def to_lines(words: list[Word], starts: frozenset[float] = frozenset()) -> list[
             groups[-1].append(w)
     lines = [part for g in groups for part in _split_long(g)]
     return [{"start": round(g[0][0], 2), "end": round(g[-1][1], 2), "text": " ".join(w[2] for w in g),
-             "unsure": [i for i, w in enumerate(g) if w[3]]} for g in lines]
+             "unsure": [i for i, w in enumerate(g) if w[3]],
+             "words": [[round(w[0], 2), round(w[1], 2), w[2]] for w in g]} for g in lines]
 
 
 def _split_long(g: list[Word]) -> list[list[Word]]:
