@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import lyrics_model, mix, model
 from .config import VERSION, Store, cpu_count
-from .jobs import STEMS, JobManager, NoSpace, TooBusy
+from .jobs import PARTS, STEMS, JobManager, NoSpace, TooBusy
 
 log = logging.getLogger(__name__)
 MAX_UPLOAD = 2 * 1024 ** 3
@@ -228,7 +228,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @app.api_route("/jobs/{key}/mix", methods=["GET", "HEAD"])
     def get_mix(key: str):
         """Wokal i podkład w jednym pliku z 4 kanałami, dla miksera (mix.py). Przed trasą ogólną {stem}."""
-        vocals, instrumental = (jobs.file(check_key(key), s) for s in STEMS)
+        vocals, instrumental = (jobs.file(check_key(key), s) for s in PARTS)
         if vocals is None or instrumental is None:
             raise HTTPException(404, "Brak pliku")
         if shutil.disk_usage(store.data_dir).free < mix.MIN_FREE:

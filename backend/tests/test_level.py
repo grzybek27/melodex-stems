@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import numpy as np
+import soundfile as sf
 
-from melodex_stems import level
+from melodex_stems import level, separate
 
 RATE = 44100
 
@@ -60,6 +61,17 @@ def test_real_break_and_long_solo_vocal_stay_quiet():
     assert db(level.fill(broken, vocals, RATE), voice > 0.99) - db(broken, voice > 0.99) < 2.5      # tylko brzegi fraz
     alone = noise(24, 1) * 0.01                               # wokal przez cały czas: nie ma z czym porównać
     assert abs(db(level.fill(alone, noise(24, 2) * 3, RATE), slice(None)) - db(alone, slice(None))) < 0.5
+
+
+def test_original_backing_stays_next_to_the_levelled_one(tmp_path):
+    voice = phrases(12)
+    sf.write(tmp_path / "vocals.wav", (noise(12, 2) * 3 * voice).T, RATE, subtype="FLOAT")
+    sf.write(tmp_path / "instrumental.wav", (noise(12, 1) * 10 ** (-10 / 20 * voice)).T, RATE, subtype="FLOAT")
+    before = (tmp_path / "instrumental.wav").read_bytes()
+    separate.even_out(tmp_path)
+    assert (tmp_path / "instrumental.wav").read_bytes() == before
+    plain, levelled = (sf.read(tmp_path / f"{s}.wav")[0].T for s in ("instrumental", "instrumental_level"))
+    assert plain.shape == levelled.shape and db(levelled, voice > 0.99) - db(plain, voice > 0.99) > 6
 
 
 def test_short_and_empty_input():

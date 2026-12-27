@@ -41,6 +41,6 @@ def test_endpoint(client, audio):
     assert client.get("/jobs/abc/mix").status_code == 422
     assert client.get("/jobs/1_7/vocals").status_code == 200           # dotychczasowa trasa bez zmian
     store = client.app.state.store
-    assert list(store.tmp.iterdir()) == [] and set(client.get("/jobs/1_7").json()["files"]) == {"vocals", "instrumental"}
+    assert list(store.tmp.iterdir()) == [] and set(client.get("/jobs/1_7").json()["files"]) == {"vocals", "instrumental", "instrumental_level"}
     client.delete("/cache")
     assert not list(store.results.iterdir()) and client.get("/jobs/1_7/mix").status_code == 404

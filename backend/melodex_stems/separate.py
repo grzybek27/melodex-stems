@@ -1,6 +1,7 @@
 """Podproces rozdzielający jeden utwór: python -m melodex_stems.separate <plik> <katalog> <katalog modelu> [level].
 
-Zapisuje <katalog>/vocals.wav i <katalog>/instrumental.wav. Postęp (tqdm) trafia na stderr i czyta go kolejka.
+Zapisuje <katalog>/vocals.wav i <katalog>/instrumental.wav, a z opcją level także <katalog>/instrumental_level.wav.
+Postęp (tqdm) trafia na stderr i czyta go kolejka.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from . import model
 
 
 def even_out(out: Path) -> None:
-    """Podbija w podkładzie ściszenia pod wokalem."""
+    """Druga wersja podkładu, z podbitymi ściszeniami pod wokalem. Oryginalny podkład zostaje nietknięty."""
     import numpy as np
     import soundfile as sf
 
@@ -21,7 +22,7 @@ def even_out(out: Path) -> None:
     (vocals, _), (instrumental, rate) = (sf.read(out / f"{s}.wav", dtype="float32", always_2d=True) for s in ("vocals", "instrumental"))
     done = level.fill(instrumental.T, vocals.T, rate)
     done /= max(1.0, float(np.abs(done).max()))     # ciszej tylko wtedy, gdy byłby przesterowany
-    sf.write(out / "instrumental.wav", done.T, rate, subtype="FLOAT")
+    sf.write(out / "instrumental_level.wav", done.T, rate, subtype="FLOAT")
 
 
 def main(source: Path, out: Path, model_dir: Path, *options: str) -> None:

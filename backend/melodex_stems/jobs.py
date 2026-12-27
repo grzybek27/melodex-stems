@@ -27,8 +27,9 @@ from .config import Store, WorkerConfig
 
 log = logging.getLogger(__name__)
 
-STEMS = ("vocals", "instrumental")
-STEM_TITLES = {"vocals": "wokal", "instrumental": "podkład"}
+PARTS = ("vocals", "instrumental")              # razem dają oryginał
+STEMS = (*PARTS, "instrumental_level")          # ostatnia tylko z ustawieniem `level`
+STEM_TITLES = {"vocals": "wokal", "instrumental": "podkład", "instrumental_level": "podkład wyrównany"}
 MIN_FREE = 2 * 1024 ** 3        # tyle miejsca musi zostać na dysku przed startem
 MAX_LYRICS = 20_000             # wyniki tekstów to małe pliki JSON; najstarsze usuwamy powyżej tej liczby
 MAX_BACKGROUND = 2              # tyle zadań w tle przyjmujemy naraz; resztę listy trzyma Melodex
@@ -382,7 +383,7 @@ class JobManager:
         out.mkdir()
         codec, ext = _codec(job.config.output)
         files = {}
-        for stem in STEMS:
+        for stem in STEMS if job.config.level else PARTS:
             name = f"{stem}.{ext}"
             title = f"{job.title} ({STEM_TITLES[stem]})"
             self._run(job, ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(work / f"{stem}.wav"), *codec,

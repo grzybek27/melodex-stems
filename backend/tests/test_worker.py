@@ -27,7 +27,8 @@ def test_full_cycle_and_range(client, audio):
     r = client.post("/jobs/1_100", params={"title": "Życie", "artist": "Peja", "duration": 2}, content=audio)
     assert r.status_code == 202
     d = wait(client, "1_100")
-    assert set(d["files"]) == {"vocals", "instrumental"}
+    assert set(d["files"]) == {"vocals", "instrumental", "instrumental_level"}
+    assert "podkład wyrównany".encode() in client.get("/jobs/1_100/instrumental_level").content
     full = client.get("/jobs/1_100/vocals")
     assert full.status_code == 200 and full.headers["content-type"] == "audio/flac"
     assert len(full.content) == d["files"]["vocals"]["size"]
@@ -36,6 +37,13 @@ def test_full_cycle_and_range(client, audio):
     assert full.content[:4] == b"fLaC" and "Życie (wokal)".encode() in full.content
     assert client.post("/jobs/1_100", content=audio, params=P).status_code == 200  # z cache
     assert list(client.app.state.store.tmp.iterdir()) == []
+
+
+def test_without_levelling_there_is_one_backing(client, audio):
+    client.put("/config", json={"level": False})
+    client.post("/jobs/1_5", params=P, content=audio)
+    assert set(wait(client, "1_5")["files"]) == {"vocals", "instrumental"}
+    assert client.get("/jobs/1_5/instrumental_level").status_code == 404
 
 
 def test_validation(client, audio):

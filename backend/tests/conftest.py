@@ -19,7 +19,7 @@ src, out, delay = sys.argv[1], pathlib.Path(sys.argv[2]), float(sys.argv[3])
 sys.stderr.write(" 40%|####      | 2/5\\r"); sys.stderr.flush()
 time.sleep(delay)
 if delay < 0.01 and pathlib.Path(src).read_bytes()[:3] == b"BAD": raise SystemExit("zepsuty plik")
-for s in ("vocals", "instrumental"):
+for s in ("vocals", "instrumental", *(["instrumental_level"] if "level" in sys.argv else [])):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-c:a", "pcm_s32le", str(out / f"{s}.wav")], check=True)
 """
 
@@ -52,7 +52,7 @@ def app(tmp_path, monkeypatch):
 
     def run(self, job, cmd, track_progress=False):
         if "melodex_stems.separate" in cmd:
-            cmd = [sys.executable, str(fake), cmd[3], cmd[4], str(delay["s"])]
+            cmd = [sys.executable, str(fake), cmd[3], cmd[4], str(delay["s"]), *cmd[6:]]
         elif "melodex_stems.recognize" in cmd:
             cmd = [sys.executable, str(fake_lyrics), cmd[3], cmd[4], str(delay["s"]), cmd[7], cmd[6]]
         return real_run(self, job, cmd, track_progress)

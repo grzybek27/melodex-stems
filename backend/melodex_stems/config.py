@@ -22,7 +22,7 @@ class WorkerConfig(BaseModel):
     output: str = Field("flac", pattern="^(flac|mp3_320)$")
     cache_mb: int = Field(8192, ge=512, le=1024 * 1024)
     max_queue: int = Field(4, ge=1, le=50)
-    level: bool = True                                          # wyrównywanie ściszeń podkładu pod wokalem
+    level: bool = True                                          # druga wersja podkładu, z wyrównanymi ściszeniami pod wokalem
     paused: bool = False                                        # wstrzymana kolejka nie zaczyna nowych zadań
 
 
