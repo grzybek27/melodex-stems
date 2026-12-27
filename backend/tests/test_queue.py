@@ -1,7 +1,13 @@
 """Podgląd i obsługa kolejki z panelu: kolejność, pierwszeństwo, usuwanie, wstrzymanie."""
 from __future__ import annotations
 
+import json
 import time
+
+import pytest
+
+from melodex_stems import history, jobs
+from melodex_stems.config import Store
 
 P = {"duration": 2}
 B = {**P, "background": True}
@@ -19,7 +25,7 @@ def queue(c):
 
 
 def test_order_first_and_remove(client, audio, app):
-    assert client.get("/queue").json() == {"paused": False, "jobs": []}
+    assert client.get("/queue").json() == {"paused": False, "history": [], "jobs": []}
     app.state.delay["s"] = 30
     client.post("/jobs/1_1", params={**P, "title": "Pierwszy", "artist": "Ktoś"}, content=audio)
     until(lambda: queue(client) == [("stems", "1_1", "processing")])
@@ -70,3 +76,60 @@ def test_pause_finishes_current_and_holds_the_rest(client, audio, app):
     client.put("/config", json={"paused": False})
     until(lambda: queue(client) == [])
     assert client.get("/jobs/2_2").json()["status"] == "ready"
+
+
+def test_running_job_has_start_and_finished_ones_are_measured(client, audio, app):
+    app.state.delay["s"] = 1.0
+    client.post("/jobs/1_1", params={**P, "title": "Życie", "artist": "Ktoś"}, content=audio)
+    client.post("/lyrics/1_1", params=P, content=audio)
+    until(lambda: queue(client)[:1] == [("stems", "1_1", "processing")])
+    first, second = client.get("/queue").json()["jobs"]
+    assert abs(first["started"] - time.time()) < 5 and 0 <= first["elapsed"] < 5
+    assert second["started"] is None and second["elapsed"] is None
+    until(lambda: queue(client) == [])
+    h = client.get("/queue").json()["history"]
+    assert [(e["kind"], e["model"]) for e in h] == [("lyrics", "cohere"), ("stems", None)]        # najnowsze pierwsze
+    assert h[1]["title"] == "Życie" and h[1]["duration"] == 2 and 1.0 <= h[1]["seconds"] < 15
+    assert set(h[1]) == {"key", "kind", "model", "title", "artist", "duration", "seconds", "finished"}
+
+
+def test_history_and_failures_survive_restart(client, audio, app):
+    client.post("/jobs/1_1", params=P, content=audio)
+    client.post("/jobs/3_3", params={**P, "title": "Zepsuty"}, content=b"BAD")
+    client.post("/jobs/4_4", params=P, content=b"BAD")
+    until(lambda: [x[2] for x in queue(client)] == ["error", "error"])
+    client.post("/jobs/4_4", params=P, content=audio)                    # ponowienie się udało: błąd nie wraca
+    until(lambda: queue(client) == [("stems", "3_3", "error")])
+    again = jobs.JobManager(Store(app.state.store.data_dir))
+    try:
+        q = again.queue()
+        assert [(j["key"], j["title"], j["status"]) for j in q["jobs"]] == [("3_3", "Zepsuty", "error")] and q["jobs"][0]["error"]
+        assert [e["key"] for e in q["history"]] == ["4_4", "1_1"]
+        assert again.describe("4_4")["status"] == "ready"
+        assert again.remove("stems", "3_3") and history.History(app.state.store.data_dir / "history.json").failed == []
+    finally:
+        again.stop()
+
+
+def test_history_file_stays_small_and_damaged_one_is_ignored(tmp_path):
+    path = tmp_path / "history.json"
+    h = history.History(path)
+    entry = {"key": "1_1", "kind": "stems", "model": None, "title": "t", "artist": "a", "seconds": 9.0}
+    for i in range(30):
+        h.add({**entry, "duration": 200, "finished": float(i)})
+    for i in range(500):
+        h.add({**entry, "duration": 30, "finished": 100.0 + i})
+    again = history.History(path)
+    assert sum(e["duration"] == 200 for e in again.done) == 20 and len(again.done) == 40      # krótkie nie wypierają całych utworów
+    for bad in ("{", "[]", '{"done": 5, "failed": [1, {"key": 2}]}', json.dumps({"done": [{**entry, "seconds": "x"}]})):
+        path.write_text(bad, "utf-8")
+        assert history.History(path).done == [] and history.History(path).failed == []
+
+
+@pytest.mark.parametrize("exc, timed_out, reason", [
+    (RuntimeError("kod -9: "), False, "memory"), (RuntimeError("kod -9: "), True, "timeout"), (OSError(28, "No space left on device"), False, "space"),
+    (RuntimeError("kod 1: subprocess.CalledProcessError: Command '['ffmpeg', '-i', 'x']' returned non-zero exit status 183."), False, "file"),
+    (RuntimeError("kod 1: zepsuty plik"), False, None)])
+def test_failure_reason(app, tmp_path, exc, timed_out, reason):
+    job = jobs.Job("1_1", app.state.store.config, tmp_path / "x", timed_out=timed_out)
+    assert jobs._why(job, exc) == reason

@@ -61,7 +61,7 @@ Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokal
 - **Połączenie wiąże Melodexa z tym hostem.** Proxmox nie migruje kontenerów z takim katalogiem i nie robi ich migawek. Przed przeniesieniem
   odłącz separację, a po odtworzeniu Melodexa na innym hoście usuń punkt montowania: `pct set <CTID> --delete mpN`.
 - Usunięcie: menu → „Odłącz od Melodex”, potem usuń kontener w panelu Proxmox.
-- Restart usługi przerywa zadania w toku i w kolejce; gotowe ścieżki zostają.
+- Restart usługi przerywa zadania w toku i w kolejce; gotowe ścieżki, lista nieudanych i czasy ostatnich zadań (`data/history.json`) zostają.
 
 ## Struktura
 

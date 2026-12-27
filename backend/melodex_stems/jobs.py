@@ -7,6 +7,7 @@ a brak RAM zabija tylko jedno zadanie, nie całą usługę.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import lyrics_model, model
+from . import history, lyrics_model, model
 from .config import Store, WorkerConfig
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,11 @@ class Job:
     model: str = lyrics_model.DEFAULT   # tylko teksty
     preempted: bool = False     # ustąpiło zadaniu ręcznemu, wróci do kolejki
     proc: subprocess.Popen | None = None
+    started: float | None = None        # początek obecnej próby (time.time)
+    begun: float = 0.0                  # to samo na zegarze monotonicznym, do mierzenia
+    reason: str | None = None           # powód błędu: file | memory | space | timeout; None = nieznany
+    timed_out: bool = False
+    failed_at: float = 0.0
 
 
 class JobManager:
@@ -75,6 +81,11 @@ class JobManager:
             shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
         for p in store.model_dir.glob("*.partial"):  # przerwane pobieranie modelu
             p.unlink(missing_ok=True)
+        self._history = history.History(store.data_dir / "history.json")
+        for e in self._history.failed:      # nocna aktualizacja nie ukrywa tego, co się nie udało
+            self._jobs[lyrics_name(e["key"]) if e["kind"] == "lyrics" else e["key"]] = Job(
+                e["key"], store.config, store.tmp / "brak", e["title"], e["artist"], e["duration"], status="error",
+                error=e["error"], kind=e["kind"], model=e["model"] or lyrics_model.DEFAULT, reason=e["reason"], failed_at=e["finished"])
         self._thread = threading.Thread(target=self._loop, name="stems-worker", daemon=True)
         self._thread.start()
 
@@ -89,7 +100,7 @@ class JobManager:
             if job is None:
                 return None
             order = self._order()
-            return {"status": job.status, "progress": round(job.progress, 3), "error": job.error,
+            return {"status": job.status, "progress": round(job.progress, 3), "error": job.error, "reason": job.reason,
                     "queue_position": order.index(name) + 1 if name in order else 0}
 
     def _order(self) -> list[str]:
@@ -103,10 +114,11 @@ class JobManager:
             running = [n for n, j in self._jobs.items() if j.status == "processing"]
             failed = [n for n, j in self._jobs.items() if j.status == "error"]
             jobs = [self._jobs[n] for n in running + order + failed]
-            return {"paused": self.store.config.paused, "jobs": [
+            return {"paused": self.store.config.paused, "history": list(reversed(self._history.done)), "jobs": [
                 {"key": j.key, "kind": j.kind, "status": j.status, "progress": round(j.progress, 3), "error": j.error,
                  "title": j.title, "artist": j.artist, "duration": j.duration, "background": j.background,
-                 "model": j.model if j.kind == "lyrics" else None, "created": j.created} for j in jobs]}
+                 "model": j.model if j.kind == "lyrics" else None, "created": j.created, "reason": j.reason, "started": j.started,
+                 "elapsed": round(time.monotonic() - j.begun, 1) if j.status == "processing" else None} for j in jobs]}
 
     def describe(self, key: str) -> dict | None:
         state = self._state(key)
@@ -225,6 +237,8 @@ class JobManager:
                 return False
             self._jobs[name] = job
             self._queue.append(name)
+            if old:                         # ponowienie: dawny błąd nie może wrócić po restarcie
+                self._save_failed()
             if not job.background and not self.store.config.paused:
                 self._preempt()
             self._cv.notify()
@@ -243,6 +257,8 @@ class JobManager:
             if job is None:
                 return False
             job.cancelled = True
+            if job.status == "error":
+                self._save_failed()
             if name in self._queue:
                 self._queue.remove(name)
                 job.source.unlink(missing_ok=True)
@@ -295,10 +311,12 @@ class JobManager:
                 self._queue.remove(name)
                 job = self._jobs[name]
                 job.status, job.progress, job.preempted = "processing", 0.0, False
+                job.started, job.begun = time.time(), time.monotonic()
             again = False
             work = self.store.tmp / f"work-{job.source.name}"
             try:
                 (self._process if job.kind == "stems" else self._process_lyrics)(job, work)
+                self._remember(job)
                 self._forget(name, job)
                 self.trim_cache()
             except Exception as exc:
@@ -306,11 +324,15 @@ class JobManager:
                     again = job.preempted and not job.cancelled and not self._stop
                     if again:
                         job.status = "queued"
+                        job.started = None
                         self._queue.appendleft(name)
                 if not again and not job.cancelled:
                     log.warning("Zadanie %s nieudane: %s", name, exc)
-                    job.status, job.error = "error", ("Nie udało się rozdzielić utworu" if job.kind == "stems"
-                                                      else "Nie udało się rozpoznać tekstu")
+                    with self._cv:
+                        job.reason, job.failed_at = _why(job, exc), time.time()
+                        job.status, job.error = "error", ("Nie udało się rozdzielić utworu" if job.kind == "stems"
+                                                          else "Nie udało się rozpoznać tekstu")
+                        self._save_failed()
             finally:
                 if not again:
                     job.source.unlink(missing_ok=True)
@@ -320,6 +342,19 @@ class JobManager:
         with self._cv:
             if self._jobs.get(name) is job:  # klucz mógł już dostać nowe zadanie
                 del self._jobs[name]
+
+    def _remember(self, job: Job) -> None:
+        """Czas ukończonego zadania: do listy ostatnich i do szacowania następnych."""
+        with self._cv:
+            if not job.cancelled:
+                self._history.add(_entry(job, time.time(), round(time.monotonic() - job.begun, 1)))
+
+    def _save_failed(self) -> None:
+        """Zostają najnowsze błędy, żeby lista i plik nie rosły bez końca. Wołać pod blokadą."""
+        failed = sorted(((n, j) for n, j in self._jobs.items() if j.status == "error"), key=lambda x: x[1].failed_at)
+        for name, _ in failed[:-history.FAILED]:
+            del self._jobs[name]
+        self._history.set_failed([{**_entry(j, j.failed_at, None), "error": j.error, "reason": j.reason} for _, j in failed[-history.FAILED:]])
 
     def _process_lyrics(self, job: Job, work: Path) -> None:
         started = time.monotonic()
@@ -377,7 +412,7 @@ class JobManager:
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
         # Trzykrotny zapas względem pomiaru: limit ma przerwać zawieszenie, nie wolny procesor.
         cost = model.CORE_SECONDS if job.kind == "stems" else lyrics_model.MODELS[job.model].core_seconds
-        timer = threading.Timer(1800 + 3 * cost * job.duration / n, self._kill, (proc,))
+        timer = threading.Timer(1800 + 3 * cost * job.duration / n, self._expire, (job, proc))
         timer.start()
         tail = b""
         try:
@@ -393,6 +428,10 @@ class JobManager:
             job.proc = None
         if code != 0:
             raise RuntimeError(f"kod {code}: {tail.decode('utf-8', 'replace').strip()[-600:]}")
+
+    def _expire(self, job: Job, proc: subprocess.Popen) -> None:
+        job.timed_out = True
+        self._kill(proc)
 
     @staticmethod
     def _kill(proc: subprocess.Popen) -> None:
@@ -431,6 +470,25 @@ class JobManager:
                 break
             shutil.rmtree(d, ignore_errors=True)
             total -= size
+
+
+def _entry(job: Job, finished: float, seconds: float | None) -> dict:
+    return {"key": job.key, "kind": job.kind, "model": job.model if job.kind == "lyrics" else None, "title": job.title, "artist": job.artist,
+            "duration": job.duration, "seconds": seconds, "finished": round(finished, 1)}
+
+
+def _why(job: Job, exc: Exception) -> str | None:
+    """Rozpoznaje powody, na które administrator może coś poradzić."""
+    text = str(exc)
+    if job.timed_out:
+        return "timeout"
+    if (isinstance(exc, OSError) and exc.errno == errno.ENOSPC) or "No space left on device" in text:
+        return "space"
+    if text.startswith(("kod -9:", "kod 137:")) or any(x in text for x in ("SIGKILL", "MemoryError", "bad_alloc", "Cannot allocate memory", "not enough memory")):
+        return "memory"
+    if "Invalid data found" in text or ("CalledProcessError" in text and "ffmpeg" in text):
+        return "file"
+    return None
 
 
 def lyrics_name(key: str) -> str:
