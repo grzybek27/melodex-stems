@@ -439,6 +439,6 @@ def lyrics_name(key: str) -> str:
 
 def _codec(output: str) -> tuple[list[str], str]:
     if output == "flac":
-        return ["-c:a", "flac"], "flac"
+        return ["-c:a", "flac", "-sample_fmt", "s16"], "flac"
     return ["-c:a", "libmp3lame", "-b:a", output.removeprefix("mp3_") + "k"], "mp3"
 

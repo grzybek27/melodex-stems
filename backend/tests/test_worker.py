@@ -178,3 +178,37 @@ def test_missing_model_and_old_config(app, client, audio, tmp_path):
     d.mkdir()
     (d / "config.json").write_text('{"model": "fast", "threads": 1, "max_queue": 7}')
     assert Store(d).config.max_queue == 7  # pole usunięte w nowej wersji nie kasuje pozostałych ustawień
+
+
+def test_chunks_overlap_and_cover_the_song():
+    class Engine:
+        """Plan kawałków jak w audio-separator 0.49.2."""
+        @staticmethod
+        def _roformer_chunk_starts(length, chunk, step):
+            starts = []
+            for offset in range(0, length, step):
+                if offset + chunk >= length:
+                    tail = max(length - chunk, 0)
+                    if not starts or starts[-1] != tail:
+                        starts.append(tail)
+                    break
+                starts.append(offset)
+            return starts
+
+    engine, chunk = Engine(), 485100
+    model.overlap_chunks(engine)
+    for length in (chunk // 2, chunk, chunk + 1, 44100 * 200):
+        starts = engine._roformer_chunk_starts(length, chunk, chunk)    # silnik podaje krok bez zakładki
+        assert starts[0] == 0 and starts[-1] + chunk >= length
+        assert all(b - a <= chunk * 3 // 4 for a, b in zip(starts, starts[1:]))
+    assert len(starts) <= 1.4 * length / chunk + 1
+
+
+def test_flac_stays_16_bit(client, audio, tmp_path):
+    """Model liczy na wejściu zmiennoprzecinkowym; gotowy plik nie może przez to urosnąć do 24 bitów."""
+    client.post("/jobs/7_7", content=audio, params=P)
+    wait(client, "7_7")
+    f = tmp_path / "v.flac"
+    f.write_bytes(client.get("/jobs/7_7/vocals").content)
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=sample_fmt", "-of", "csv=p=0", str(f)], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "s16"

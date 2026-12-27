@@ -20,7 +20,7 @@ sys.stderr.write(" 40%|####      | 2/5\\r"); sys.stderr.flush()
 time.sleep(delay)
 if delay < 0.01 and pathlib.Path(src).read_bytes()[:3] == b"BAD": raise SystemExit("zepsuty plik")
 for s in ("vocals", "instrumental"):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, str(out / f"{s}.wav")], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-c:a", "pcm_s32le", str(out / f"{s}.wav")], check=True)
 """
 
 
