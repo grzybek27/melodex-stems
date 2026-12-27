@@ -34,6 +34,16 @@ def test_dips_under_vocals_are_filled_and_gaps_untouched():
     assert abs(db(out, gap) - db(music, gap)) < 0.4
 
 
+def test_deep_ducking_is_filled():
+    voice = phrases(24)
+    music = noise(24, 1)
+    dipped = music * 10 ** (-10 / 20 * voice)               # kompresor nagrania ścisza muzykę pod wokalem
+    out = level.fill(dipped, noise(24, 2) * 3 * voice, RATE)
+    sung, gap = voice > 0.99, voice < 0.01
+    assert abs(db(out, sung) - db(music, sung)) < 2
+    assert abs(db(out, gap) - db(music, gap)) < 0.7
+
+
 def test_nothing_to_fix_changes_nothing():
     music, silence = noise(12, 1), np.zeros((2, 12 * RATE), np.float32)
     assert np.abs(level.fill(music, silence, RATE) - music).max() < 1e-4           # bez wokalu: ten sam dźwięk
@@ -47,7 +57,7 @@ def test_real_break_and_long_solo_vocal_stay_quiet():
     voice = phrases(24)
     vocals = noise(24, 2) * 3 * voice
     broken = noise(24, 1) * 10 ** (-30 / 20 * voice)        # instrumenty naprawdę milkną, gdy ktoś śpiewa
-    assert db(level.fill(broken, vocals, RATE), voice > 0.99) - db(broken, voice > 0.99) < 1
+    assert db(level.fill(broken, vocals, RATE), voice > 0.99) - db(broken, voice > 0.99) < 2.5      # tylko brzegi fraz
     alone = noise(24, 1) * 0.01                               # wokal przez cały czas: nie ma z czym porównać
     assert abs(db(level.fill(alone, noise(24, 2) * 3, RATE), slice(None)) - db(alone, slice(None))) < 0.5
 

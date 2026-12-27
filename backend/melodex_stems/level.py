@@ -13,7 +13,9 @@ from scipy.ndimage import uniform_filter1d
 SIZE, HOP = 4096, 1024
 EDGES = (120, 250, 500, 1000, 2000, 4000, 8000)     # granice pasm w Hz
 LOCAL, PHRASE, AROUND = 0.3, 1.5, 10.0       # s: chwilowy poziom (dłużej niż przerwa między uderzeniami perkusji), fraza, otoczenie
-SPARE, MAX_GAIN, BREAK = 0.5, 6.0, 15.0     # dB: zwykłe wahania, największe podbicie, prawdziwa przerwa instrumentów
+# W głośnych nagraniach kompresor ścisza muzykę pod wokalem nawet o 10 dB; 6 dB podbicia zostawiało wtedy połowę spadku.
+SPARE, MAX_GAIN, BREAK = 0.5, 12.0, 21.0    # dB: zwykłe wahania, największe podbicie, prawdziwa przerwa instrumentów
+EDGE = 3.0                                  # dB: tyle chwilowy poziom może po podbiciu przekroczyć odniesienie
 ENOUGH = 0.1                                # tyle otoczenia musi być bez wokalu, żeby było z czym porównać
 BLOCK = 512                         # ramek naraz: pamięć nie zależy od długości utworu
 
@@ -48,6 +50,7 @@ def gains(instrumental: np.ndarray, vocals: np.ndarray, rate: float) -> np.ndarr
     known = np.clip(share / ENOUGH - 0.5, 0, 1)
     real_break = np.clip((BREAK - (reference - level)) / 5, 0, 1)
     gain = np.clip(missing - SPARE, 0, MAX_GAIN) * covered * known * real_break
+    gain = np.minimum(gain, np.maximum(reference - level + EDGE, 0))    # koniec frazy: muzyka już wróciła, nie podbijaj dalej
     return smooth(gain, 0.15)
 
 
