@@ -88,9 +88,25 @@ class JobManager:
             job = self._jobs.get(name)
             if job is None:
                 return None
-            order = sorted(self._queue, key=lambda n: self._jobs[n].background)  # sortowanie stabilne: tak samo wybiera _next
+            order = self._order()
             return {"status": job.status, "progress": round(job.progress, 3), "error": job.error,
                     "queue_position": order.index(name) + 1 if name in order else 0}
+
+    def _order(self) -> list[str]:
+        """Czekające w kolejności wykonania: najpierw ręczne, potem w tle."""
+        return sorted(self._queue, key=lambda n: self._jobs[n].background)
+
+    def queue(self) -> dict:
+        """Cała kolejka do podglądu: trwające, czekające w kolejności wykonania, na końcu nieudane."""
+        with self._cv:
+            order = self._order()
+            running = [n for n, j in self._jobs.items() if j.status == "processing"]
+            failed = [n for n, j in self._jobs.items() if j.status == "error"]
+            jobs = [self._jobs[n] for n in running + order + failed]
+            return {"paused": self.store.config.paused, "jobs": [
+                {"key": j.key, "kind": j.kind, "status": j.status, "progress": round(j.progress, 3), "error": j.error,
+                 "title": j.title, "artist": j.artist, "duration": j.duration, "background": j.background,
+                 "model": j.model if j.kind == "lyrics" else None, "created": j.created} for j in jobs]}
 
     def describe(self, key: str) -> dict | None:
         state = self._state(key)
@@ -174,8 +190,32 @@ class JobManager:
             job = self._jobs.get(lyrics_name(key))
             if job and job.background and job.status in ("queued", "processing"):
                 job.background = False
-                if job.status == "queued":
+                if job.status == "queued" and not self.store.config.paused:
                     self._preempt()
+
+    def move_first(self, kind: str, key: str) -> bool:
+        """Czekające zadanie staje się następne w kolejce (zadanie w tle zostaje przy tym ręcznym)."""
+        name = lyrics_name(key) if kind == "lyrics" else key
+        with self._cv:
+            if name not in self._queue:
+                return False
+            self._jobs[name].background = False
+            self._queue.remove(name)
+            self._queue.appendleft(name)
+            if not self.store.config.paused:
+                self._preempt()
+            return True
+
+    def remove(self, kind: str, key: str) -> bool:
+        """Zdejmuje zadanie z kolejki albo przerywa trwające. Gotowych wyników nie rusza."""
+        return self._abort(lyrics_name(key) if kind == "lyrics" else key)
+
+    def wake(self) -> None:
+        """Po zmianie ustawień: kolejka mogła zostać wznowiona."""
+        with self._cv:
+            if not self.store.config.paused and any(not self._jobs[n].background for n in self._queue):
+                self._preempt()
+            self._cv.notify_all()
 
     def _enqueue(self, name: str, job: Job) -> bool:
         self.check_capacity(job.background)
@@ -185,7 +225,7 @@ class JobManager:
                 return False
             self._jobs[name] = job
             self._queue.append(name)
-            if not job.background:
+            if not job.background and not self.store.config.paused:
                 self._preempt()
             self._cv.notify()
             return True
@@ -247,11 +287,11 @@ class JobManager:
     def _loop(self) -> None:
         while True:
             with self._cv:
-                while not self._queue and not self._stop:
+                while (not self._queue or self.store.config.paused) and not self._stop:
                     self._cv.wait()
                 if self._stop:
                     return
-                name = min(self._queue, key=lambda n: self._jobs[n].background)  # min bierze pierwszy z równych
+                name = self._order()[0]
                 self._queue.remove(name)
                 job = self._jobs[name]
                 job.status, job.progress, job.preempted = "processing", 0.0, False
@@ -326,7 +366,8 @@ class JobManager:
     def _run(self, job: Job, cmd: list[str], track_progress: bool = False) -> None:
         cpus = sorted(os.sched_getaffinity(0))
         n = min(job.config.threads or len(cpus), len(cpus))
-        env = {**os.environ, "OMP_NUM_THREADS": str(n), "MKL_NUM_THREADS": str(n)}
+        # MKL_DYNAMIC: domyślnie MKL (a za nim torch) pomija wątki HT, więc separacja zajmowałaby połowę procesora.
+        env = {**os.environ, "OMP_NUM_THREADS": str(n), "MKL_NUM_THREADS": str(n), "MKL_DYNAMIC": "FALSE"}
         with self._cv:
             if job.cancelled or job.preempted:
                 raise RuntimeError("przerwano")

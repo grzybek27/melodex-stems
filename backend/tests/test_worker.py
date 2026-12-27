@@ -2,8 +2,11 @@
 Rozpoznawanie tekstu ma testy w test_lyrics.py."""
 from __future__ import annotations
 
+import os
+import subprocess
 import time
 
+from melodex_stems import jobs as jobs_mod
 from melodex_stems import model
 
 P = {"duration": 2}
@@ -74,6 +77,17 @@ def test_progress_is_parsed(client, audio):
         seen.add(d["progress"])
         time.sleep(0.05)
     assert 0.388 in seen
+
+
+def test_jobs_may_use_every_cpu(client, audio, monkeypatch):
+    seen, real = [], subprocess.Popen
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", lambda cmd, **kw: seen.append((cmd, kw.get("env"))) or real(cmd, **kw))
+    client.post("/jobs/6_6", content=audio, params=P)
+    wait(client, "6_6")
+    cmd, env = seen[0]
+    cpus = sorted(os.sched_getaffinity(0))
+    assert cmd[4:6] == ["-c", ",".join(map(str, cpus))] and env["OMP_NUM_THREADS"] == str(len(cpus))
+    assert env["MKL_DYNAMIC"] == "FALSE"    # inaczej torch bierze tylko rdzenie fizyczne, czyli połowę procesora z HT
 
 
 def test_config(client, app, tmp_path):

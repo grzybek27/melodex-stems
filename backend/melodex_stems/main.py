@@ -10,6 +10,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -129,6 +130,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             fields = ", ".join(str(e["loc"][0]) if e["loc"] else "?" for e in exc.errors())
             raise HTTPException(422, f"Nieprawidłowa wartość: {fields}")
         jobs.trim_cache()
+        jobs.wake()
         return store.config.model_dump()
 
     @app.get("/jobs/{key}")
@@ -225,6 +227,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if path is None:
             raise HTTPException(404, "Brak pliku")
         return FileResponse(path, media_type=_MIME[path.suffix[1:]])  # obsługuje Range
+
+    # --- kolejka (podgląd i obsługa z panelu) ----------------------------------------
+
+    @app.get("/queue")
+    def get_queue():
+        return jobs.queue()
+
+    @app.post("/queue/{kind}/{key}/first", status_code=204)
+    def queue_first(kind: Literal["stems", "lyrics"], key: str):
+        if not jobs.move_first(kind, check_key(key)):
+            raise HTTPException(404, "To zadanie już nie czeka")
+        return Response(status_code=204)
+
+    @app.delete("/queue/{kind}/{key}", status_code=204)
+    def queue_remove(kind: Literal["stems", "lyrics"], key: str):
+        if not jobs.remove(kind, check_key(key)):
+            raise HTTPException(404, "Brak zadania")
+        return Response(status_code=204)
 
     @app.delete("/cache")
     def clear_cache():
