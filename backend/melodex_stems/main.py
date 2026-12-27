@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -17,10 +18,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import lyrics_model, model
+from . import lyrics_model, mix, model
 from .config import VERSION, Store, cpu_count
 from .jobs import STEMS, JobManager, NoSpace, TooBusy
 
+log = logging.getLogger(__name__)
 MAX_UPLOAD = 2 * 1024 ** 3
 _KEY = re.compile(r"^\d{1,18}_\d{1,18}$")
 APP = Path(__file__).resolve().parents[2]
@@ -103,6 +105,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "lyrics_models": list(ready_models.values()),
             "system": {"cpus": cpu_count(), "memory": _memory(), "disk": {"total": disk.total, "free": disk.free}},
             "jobs": jobs.stats(),
+            "mix": True,
             "update": {"commit": _commit(), "busy": jobs.busy(), "pending": update_now.exists(), "last": _last_update()},
         }
 
@@ -220,6 +223,22 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if not jobs.cancel(check_key(key)):
             raise HTTPException(404, "Brak zadania")
         return Response(status_code=204)
+
+    @app.api_route("/jobs/{key}/mix", methods=["GET", "HEAD"])
+    def get_mix(key: str):
+        """Wokal i podkład w jednym pliku z 4 kanałami, dla miksera (mix.py). Przed trasą ogólną {stem}."""
+        vocals, instrumental = (jobs.file(check_key(key), s) for s in STEMS)
+        if vocals is None or instrumental is None:
+            raise HTTPException(404, "Brak pliku")
+        if shutil.disk_usage(store.data_dir).free < mix.MIN_FREE:
+            raise HTTPException(507, "Za mało miejsca na dysku kontenera separacji")
+        try:
+            path = mix.ensure(jobs.result_dir(key), vocals, instrumental, store.tmp)
+            jobs.trim_cache()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            log.warning("Plik miksera %s: %s", key, exc)
+            raise HTTPException(500, "Nie udało się przygotować dźwięku") from exc
+        return FileResponse(path, media_type="audio/flac")
 
     @app.api_route("/jobs/{key}/{stem}", methods=["GET", "HEAD"])
     def get_file(key: str, stem: str):

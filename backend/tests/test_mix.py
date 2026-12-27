@@ -1,0 +1,46 @@
+"""Plik miksera: kanały w ustalonej kolejności, zgodne co do próbki ze ścieżkami."""
+from __future__ import annotations
+
+import subprocess
+from array import array
+
+import pytest
+
+from melodex_stems import mix
+
+
+def pcm(path) -> array:
+    return array("h", subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-"], capture_output=True, check=True).stdout)
+
+
+@pytest.mark.parametrize("ext,codec", [("flac", ["-c:a", "flac"]), ("mp3", ["-c:a", "libmp3lame", "-b:a", "320k"])])
+def test_channels_match_stems(tmp_path, ext, codec):
+    files = []
+    for name, f in (("vocals", 300), ("instrumental", 90)):
+        files.append(tmp_path / f"{name}.{ext}")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc=0.4*sin(2*PI*({f}+7*t)*t)|0.3*sin(2*PI*({f}+11*t)*t):s=44100:d=12",
+                        *codec, str(files[-1])], check=True)
+    x = pcm(mix.ensure(tmp_path, *files, tmp_path))
+    for n, f in enumerate(files):
+        want = pcm(f)
+        assert len(x) == len(want) * 2
+        for side in (0, 1):
+            assert max(abs(a - b) for a, b in zip(x[n * 2 + side::4], want[side::2])) <= 1, (n, side)
+
+
+def test_endpoint(client, audio):
+    from test_worker import P, wait
+    assert client.get("/status").json()["mix"] is True
+    assert client.get("/jobs/1_7/mix").status_code == 404
+    client.post("/jobs/1_7", content=audio, params=P)
+    wait(client, "1_7")
+    full = client.get("/jobs/1_7/mix")
+    assert full.status_code == 200 and full.headers["content-type"] == "audio/flac" and full.content[:4] == b"fLaC"
+    part = client.get("/jobs/1_7/mix", headers={"Range": "bytes=10-19"})
+    assert part.status_code == 206 and part.content == full.content[10:20]
+    assert client.get("/jobs/abc/mix").status_code == 422
+    assert client.get("/jobs/1_7/vocals").status_code == 200           # dotychczasowa trasa bez zmian
+    store = client.app.state.store
+    assert list(store.tmp.iterdir()) == [] and set(client.get("/jobs/1_7").json()["files"]) == {"vocals", "instrumental"}
+    client.delete("/cache")
+    assert not list(store.results.iterdir()) and client.get("/jobs/1_7/mix").status_code == 404
