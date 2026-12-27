@@ -1,4 +1,4 @@
-"""Podproces rozdzielający jeden utwór: python -m melodex_stems.separate <plik> <katalog> <katalog modelu>.
+"""Podproces rozdzielający jeden utwór: python -m melodex_stems.separate <plik> <katalog> <katalog modelu> [level].
 
 Zapisuje <katalog>/vocals.wav i <katalog>/instrumental.wav. Postęp (tqdm) trafia na stderr i czyta go kolejka.
 """
@@ -11,7 +11,20 @@ from pathlib import Path
 from . import model
 
 
-def main(source: Path, out: Path, model_dir: Path) -> None:
+def even_out(out: Path) -> None:
+    """Podbija w podkładzie ściszenia pod wokalem."""
+    import numpy as np
+    import soundfile as sf
+
+    from . import level
+
+    (vocals, _), (instrumental, rate) = (sf.read(out / f"{s}.wav", dtype="float32", always_2d=True) for s in ("vocals", "instrumental"))
+    done = level.fill(instrumental.T, vocals.T, rate)
+    done /= max(1.0, float(np.abs(done).max()))     # ciszej tylko wtedy, gdy byłby przesterowany
+    sf.write(out / "instrumental.wav", done.T, rate, subtype="FLOAT")
+
+
+def main(source: Path, out: Path, model_dir: Path, *options: str) -> None:
     # Jednolite wejście (44,1 kHz stereo) niezależnie od formatu, próbkowania i okładki w pliku. Zmiennoprzecinkowe, bo głośne
     # MP3 po odkodowaniu przekraczają skalę nawet o 4 dB, a zapis 16-bitowy uciąłby te szczyty przed separacją.
     wav = out / "input.wav"
@@ -26,7 +39,10 @@ def main(source: Path, out: Path, model_dir: Path) -> None:
     missing = [s for s in ("vocals", "instrumental") if not (out / f"{s}.wav").is_file()]
     if missing:
         raise SystemExit(f"brak ścieżek: {missing}; są: {[p.name for p in out.iterdir()]}")
+    del sep     # pamięć modelu nie jest już potrzebna
+    if "level" in options:
+        even_out(out)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])

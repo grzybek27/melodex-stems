@@ -377,7 +377,7 @@ class JobManager:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
         self._run(job, [sys.executable, "-m", "melodex_stems.separate", str(job.source), str(work),
-                        str(self.store.model_dir)], track_progress=True)
+                        str(self.store.model_dir), *(["level"] if job.config.level else [])], track_progress=True)
         out = work / "out"
         out.mkdir()
         codec, ext = _codec(job.config.output)

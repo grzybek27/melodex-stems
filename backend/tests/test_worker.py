@@ -212,3 +212,13 @@ def test_flac_stays_16_bit(client, audio, tmp_path):
     f.write_bytes(client.get("/jobs/7_7/vocals").content)
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=sample_fmt", "-of", "csv=p=0", str(f)], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "s16"
+
+
+def test_levelling_can_be_switched_off(client, audio, monkeypatch):
+    seen, real = [], jobs_mod.JobManager._run
+    monkeypatch.setattr(jobs_mod.JobManager, "_run", lambda self, job, cmd, track_progress=False: seen.append(cmd) or real(self, job, cmd, track_progress))
+    for key, on in (("1_1", True), ("2_2", False)):
+        assert client.put("/config", json={"level": on}).json()["level"] is on
+        client.post(f"/jobs/{key}", content=audio, params=P)
+        wait(client, key)
+        assert ("level" in next(c for c in reversed(seen) if "melodex_stems.separate" in c)) is on
