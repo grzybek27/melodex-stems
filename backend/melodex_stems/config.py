@@ -5,6 +5,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +24,7 @@ class WorkerConfig(BaseModel):
     cache_mb: int = Field(8192, ge=512, le=1024 * 1024)
     max_queue: int = Field(4, ge=1, le=50)
     level: bool = True                                          # druga wersja podkładu, z wyrównanymi ściszeniami pod wokalem
+    separation_model: Literal["kim", "duality"] = "kim"   # nazwa inna niż w wersji 1.0, której wartości już nie znamy
     paused: bool = False                                        # wstrzymana kolejka nie zaczyna nowych zadań
 
 

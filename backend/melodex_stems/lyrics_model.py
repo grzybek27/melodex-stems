@@ -5,11 +5,11 @@ mają dawać identyczny tekst.
 """
 from __future__ import annotations
 
-import hashlib
 import sys
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+from .downloads import File, fetch_files, present
 
 DEFAULT = "cohere"      # średnio najdokładniejszy w pomiarach na piosenkach; pracuje też w tle
 
@@ -28,12 +28,19 @@ class LyricsModel:
     core_seconds: float                        # rdzeniosekundy na sekundę nagrania (Xeon E5-2697 v3), do limitu czasu zadania
 
     def is_ready(self, folder: Path) -> bool:
-        # Nazwa docelowa pojawia się dopiero po sprawdzeniu sumy.
-        return all((folder / name).is_file() and (folder / name).stat().st_size == size for name, size, _ in self.files)
+        return present(folder, self.downloads)
+
+    @property
+    def downloads(self) -> tuple[File, ...]:
+        return tuple(File(name, size, sha256, f"https://huggingface.co/{self.repo}/resolve/{self.revision}/{Path(name).name}") for name, size, sha256 in self.files)
+
+    def removed(self, folder: Path) -> Path:
+        """Znacznik: administrator usunął ten model, więc aktualizacja nie pobiera go z powrotem."""
+        return folder / f"{self.id}.removed"
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "author": self.author, "license": self.license, "revision": self.revision[:8],
-                "source_url": self.source_url, "languages": list(self.languages)}
+                "source_url": self.source_url, "languages": list(self.languages), "size": sum(size for _, size, _ in self.files)}
 
 
 _COHERE = LyricsModel(
@@ -55,22 +62,8 @@ MODELS = {m.id: m for m in (_COHERE, _WHISPER)}
 
 def fetch(folder: Path) -> None:
     for model in MODELS.values():
-        for name, size, sha256 in model.files:
-            dst = folder / name
-            if dst.is_file() and dst.stat().st_size == size:
-                continue
-            dst.parent.mkdir(exist_ok=True)
-            part = dst.with_name(f"{dst.name}.partial")
-            digest = hashlib.sha256()
-            url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{dst.name}"
-            with urllib.request.urlopen(url, timeout=60) as src, part.open("wb") as out:
-                while chunk := src.read(1024 * 1024):
-                    digest.update(chunk)
-                    out.write(chunk)
-            if digest.hexdigest() != sha256:
-                part.unlink()
-                raise SystemExit(f"Suma kontrolna modelu się nie zgadza: {name}")
-            part.replace(dst)
+        if not model.removed(folder).exists():
+            fetch_files(folder, model.downloads)
 
 
 if __name__ == "__main__":

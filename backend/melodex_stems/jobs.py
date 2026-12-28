@@ -60,7 +60,7 @@ class Job:
     kind: str = "stems"         # stems | lyrics
     background: bool = False
     language: str = ""
-    model: str = lyrics_model.DEFAULT   # tylko teksty
+    model: str = lyrics_model.DEFAULT   # teksty: model, separacja: jeden z model.MODELS
     preempted: bool = False     # ustąpiło zadaniu ręcznemu, wróci do kolejki
     proc: subprocess.Popen | None = None
     started: float | None = None        # początek obecnej próby (time.time)
@@ -86,7 +86,7 @@ class JobManager:
         for e in self._history.failed:      # nocna aktualizacja nie ukrywa tego, co się nie udało
             self._jobs[lyrics_name(e["key"]) if e["kind"] == "lyrics" else e["key"]] = Job(
                 e["key"], store.config, store.tmp / "brak", e["title"], e["artist"], e["duration"], status="error",
-                error=e["error"], kind=e["kind"], model=e["model"] or lyrics_model.DEFAULT, reason=e["reason"], failed_at=e["finished"])
+                error=e["error"], kind=e["kind"], model=e["model"] or (lyrics_model.DEFAULT if e["kind"] == "lyrics" else model.DEFAULT), reason=e["reason"], failed_at=e["finished"])
         self._thread = threading.Thread(target=self._loop, name="stems-worker", daemon=True)
         self._thread.start()
 
@@ -118,18 +118,41 @@ class JobManager:
             return {"paused": self.store.config.paused, "history": list(reversed(self._history.done)), "jobs": [
                 {"key": j.key, "kind": j.kind, "status": j.status, "progress": round(j.progress, 3), "error": j.error,
                  "title": j.title, "artist": j.artist, "duration": j.duration, "background": j.background,
-                 "model": j.model if j.kind == "lyrics" else None, "created": j.created, "reason": j.reason, "started": j.started,
+                 "model": j.model, "created": j.created, "reason": j.reason, "started": j.started,
                  "elapsed": round(time.monotonic() - j.begun, 1) if j.status == "processing" else None} for j in jobs]}
 
     def describe(self, key: str) -> dict | None:
         state = self._state(key)
-        if state:
-            return {**state, "files": None}
         meta = self._meta(self.result_dir(key))
+        # Nieudane ponowne rozdzielanie nie zabiera poprzedniego wyniku; błąd widać w kolejce.
+        if state and not (meta and state["status"] == "error"):
+            return {**state, "files": None}
         if meta is None:
             return None
         return {"status": "ready", "progress": 1.0, "error": None,
-                "queue_position": 0, "files": meta["files"]}
+                "queue_position": 0, "files": meta["files"],
+                "model": meta.get("model"), "model_id": meta.get("model_id") or model.DEFAULT}
+
+    def results(self) -> list[dict]:
+        """Gotowe ścieżki wszystkich utworów, od ostatnio używanych."""
+        out = []
+        for d in self._dirs():
+            meta = self._meta(d)
+            if not meta:
+                continue
+            try:
+                used, made = d.stat().st_mtime, meta.get("finished") or (d / "meta.json").stat().st_mtime
+            except OSError:     # właśnie usunięty z cache
+                continue
+            out.append({"key": d.name, "title": meta.get("title", ""), "artist": meta.get("artist", ""), "duration": meta.get("duration", 0), "size": self._size(d),
+                        "model": meta.get("model"), "model_id": meta.get("model_id") or model.DEFAULT, "level": "instrumental_level" in meta["files"],
+                        "created": round(made, 1), "used": round(used, 1)})
+        return sorted(out, key=lambda x: x["used"], reverse=True)
+
+    def uses(self, kind: str, model_id: str) -> bool:
+        """Czy któreś trwające lub czekające zadanie potrzebuje tego modelu."""
+        with self._cv:
+            return any(j.kind == kind and j.model == model_id and j.status in ("queued", "processing") for j in self._jobs.values())
 
     @staticmethod
     def _meta(folder: Path) -> dict | None:
@@ -188,14 +211,14 @@ class JobManager:
         if self._low_space():
             raise NoSpace()
 
-    def submit(self, key: str, source: Path, title: str, artist: str, duration: float) -> bool:
+    def submit(self, key: str, source: Path, title: str, artist: str, duration: float, model_id: str = model.DEFAULT) -> bool:
         """True, gdy przyjęto; False, gdy takie zadanie już trwa (równoległe żądanie)."""
-        return self._enqueue(key, Job(key, self.store.config, source, title, artist, duration))
+        return self._enqueue(key, Job(key, self.store.config, source, title, artist, duration, model=model_id))
 
     def submit_lyrics(self, key: str, source: Path, duration: float, language: str, background: bool,
-                      model: str = lyrics_model.DEFAULT) -> bool:
+                      chosen: str = lyrics_model.DEFAULT) -> bool:
         return self._enqueue(lyrics_name(key), Job(key, self.store.config, source, duration=duration, kind="lyrics",
-                                                   language=language, background=background, model=model))
+                                                   language=language, background=background, model=chosen))
 
     def promote(self, key: str) -> None:
         """Ręczne zlecenie utworu, który czeka w tle: od teraz jest zadaniem ręcznym."""
@@ -378,7 +401,7 @@ class JobManager:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
         self._run(job, [sys.executable, "-m", "melodex_stems.separate", str(job.source), str(work),
-                        str(self.store.model_dir), *(["level"] if job.config.level else [])], track_progress=True)
+                        str(self.store.model_dir), job.model, *(["level"] if job.config.level else [])], track_progress=True)
         out = work / "out"
         out.mkdir()
         codec, ext = _codec(job.config.output)
@@ -390,7 +413,8 @@ class JobManager:
                             "-metadata", f"title={title}", "-metadata", f"artist={job.artist}", str(out / name)])
             files[stem] = {"name": name, "ext": ext, "size": (out / name).stat().st_size}
         (out / "meta.json").write_text(json.dumps(
-            {"model": model.INFO["name"], "files": files, "seconds": round(time.monotonic() - started, 1)}), "utf-8")
+            {"model": model.MODELS[job.model].name, "model_id": job.model, "title": job.title, "artist": job.artist, "duration": job.duration,
+             "files": files, "seconds": round(time.monotonic() - started, 1), "finished": round(time.time(), 1)}), "utf-8")
         with self._cv:
             if job.cancelled:
                 raise RuntimeError("anulowano")
@@ -412,7 +436,7 @@ class JobManager:
                 ["nice", "-n", "10", "taskset", "-c", ",".join(map(str, cpus[:n])), *cmd],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
         # Trzykrotny zapas względem pomiaru: limit ma przerwać zawieszenie, nie wolny procesor.
-        cost = model.CORE_SECONDS if job.kind == "stems" else lyrics_model.MODELS[job.model].core_seconds
+        cost = model.MODELS[job.model].core_seconds if job.kind == "stems" else lyrics_model.MODELS[job.model].core_seconds
         timer = threading.Timer(1800 + 3 * cost * job.duration / n, self._expire, (job, proc))
         timer.start()
         tail = b""
@@ -474,7 +498,7 @@ class JobManager:
 
 
 def _entry(job: Job, finished: float, seconds: float | None) -> dict:
-    return {"key": job.key, "kind": job.kind, "model": job.model if job.kind == "lyrics" else None, "title": job.title, "artist": job.artist,
+    return {"key": job.key, "kind": job.kind, "model": job.model, "title": job.title, "artist": job.artist,
             "duration": job.duration, "seconds": seconds, "finished": round(finished, 1)}
 
 

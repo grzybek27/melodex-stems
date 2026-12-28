@@ -35,7 +35,7 @@ def test_order_first_and_remove(client, audio, app):
     # Ręczne przed tłem, mimo że tło przyszło wcześniej.
     assert queue(client)[1:] == [("stems", "2_2", "queued"), ("lyrics", "2_2", "queued"), ("lyrics", "5_5", "queued")]
     job = client.get("/queue").json()["jobs"][0]
-    assert (job["title"], job["artist"], job["model"], job["background"]) == ("Pierwszy", "Ktoś", None, False)
+    assert (job["title"], job["artist"], job["model"], job["background"]) == ("Pierwszy", "Ktoś", "kim", False)
 
     assert client.post("/queue/lyrics/5_5/first").status_code == 204
     assert queue(client) == [("stems", "1_1", "processing"), ("lyrics", "5_5", "queued"), ("stems", "2_2", "queued"), ("lyrics", "2_2", "queued")]
@@ -88,7 +88,7 @@ def test_running_job_has_start_and_finished_ones_are_measured(client, audio, app
     assert second["started"] is None and second["elapsed"] is None
     until(lambda: queue(client) == [])
     h = client.get("/queue").json()["history"]
-    assert [(e["kind"], e["model"]) for e in h] == [("lyrics", "cohere"), ("stems", None)]        # najnowsze pierwsze
+    assert [(e["kind"], e["model"]) for e in h] == [("lyrics", "cohere"), ("stems", "kim")]        # najnowsze pierwsze
     assert h[1]["title"] == "Życie" and h[1]["duration"] == 2 and 1.0 <= h[1]["seconds"] < 15
     assert set(h[1]) == {"key", "kind", "model", "title", "artist", "duration", "seconds", "finished"}
 

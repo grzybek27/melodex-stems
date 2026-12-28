@@ -6,7 +6,7 @@ import time
 import numpy as np
 import pytest
 
-from melodex_stems import lyrics_model
+from melodex_stems import downloads, lyrics_model
 from melodex_stems.recognize import PIECE, RATE, SECOND_PIECE, guess_language, merge, pieces, reliable, to_lines, without_credits
 
 P = {"duration": 2}
@@ -124,8 +124,8 @@ def test_cancel_running_background(client, audio, app):
 def test_model_checksum_is_enforced(tmp_path, monkeypatch):
     src = tmp_path / "zdalny"
     src.write_bytes(b"podmieniony plik")
-    monkeypatch.setattr(lyrics_model.urllib.request, "urlopen", lambda url, timeout: src.open("rb"))
-    with pytest.raises(SystemExit):
+    monkeypatch.setattr(downloads.urllib.request, "urlopen", lambda url, timeout: src.open("rb"))
+    with pytest.raises(downloads.BadChecksum):
         lyrics_model.fetch(tmp_path)
     assert not lyrics_model.MODELS["cohere"].is_ready(tmp_path) and not list(tmp_path.glob("*.partial"))
 

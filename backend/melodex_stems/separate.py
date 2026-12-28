@@ -1,4 +1,4 @@
-"""Podproces rozdzielający jeden utwór: python -m melodex_stems.separate <plik> <katalog> <katalog modelu> [level].
+"""Podproces rozdzielający jeden utwór: python -m melodex_stems.separate <plik> <katalog> <katalog modeli> <model> [level].
 
 Zapisuje <katalog>/vocals.wav i <katalog>/instrumental.wav, a z opcją level także <katalog>/instrumental_level.wav.
 Postęp (tqdm) trafia na stderr i czyta go kolejka.
@@ -25,15 +25,13 @@ def even_out(out: Path) -> None:
     sf.write(out / "instrumental_level.wav", done.T, rate, subtype="FLOAT")
 
 
-def main(source: Path, out: Path, model_dir: Path, *options: str) -> None:
+def main(source: Path, out: Path, model_dir: Path, model_id: str, *options: str) -> None:
     # Jednolite wejście (44,1 kHz stereo) niezależnie od formatu, próbkowania i okładki w pliku. Zmiennoprzecinkowe, bo głośne
     # MP3 po odkodowaniu przekraczają skalę nawet o 4 dB, a zapis 16-bitowy uciąłby te szczyty przed separacją.
     wav = out / "input.wav"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-map", "0:a:0", "-vn",
                     "-ar", "44100", "-ac", "2", "-c:a", "pcm_f32le", str(wav)], check=True)
-    sep = model.load(model_dir, out)
-    sep.load_model(model.FILENAME)
-    model.overlap_chunks(sep.model_instance)
+    sep = model.prepare(model_dir, model_id, out)
     # Model nazywa podkład „other”.
     sep.separate(str(wav), custom_output_names={"Vocals": "vocals", "vocals": "vocals",
                                                 "Other": "instrumental", "other": "instrumental"})
@@ -46,4 +44,4 @@ def main(source: Path, out: Path, model_dir: Path, *options: str) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], *sys.argv[5:])

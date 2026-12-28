@@ -5,8 +5,8 @@ Instaluje się jednym skryptem na hoście Proxmox VE, tak jak skrypty community-
 
 - Debian 13, unprivileged LXC; domyślnie 4 rdzenie, 8 GB RAM, 20 GB dysku; karta graficzna nie jest potrzebna
 - Silnik: [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (silnik modeli znanych z Ultimate Vocal Remover)
-- Tekst piosenek z czasem każdej linijki i każdego słowa oraz oznaczeniem niepewnych słów; model wybiera się w Melodexie przy każdym utworze:
 - Dwa podkłady do wyboru: oryginalny (wokal + podkład = utwór) i wyrównany, z podgłośnionymi miejscami, w których muzyka cichnie pod wokalem
+- Tekst piosenek z czasem każdej linijki i każdego słowa oraz oznaczeniem niepewnych słów; model wybiera się w Melodexie przy każdym utworze:
   - [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) przez [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): domyślny, zwykle najdokładniejszy, 14 języków
   - [Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) przez [faster-whisper](https://github.com/SYSTRAN/faster-whisper): ok. 100 języków
 - **Połączenie z Melodexem tylko lokalne**: gniazdo Unix w katalogu hosta zamontowanym w obu kontenerach.
@@ -35,15 +35,20 @@ STEMS_NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/g
 
 | Gdzie | Co |
 |---|---|
-| Melodex → Ustawienia → Kontener separacji | włączenie, kto może zlecać, maks. długość utworu, liczba używanych rdzeni, format wyniku, limit miejsca, długość kolejki, usunięcie gotowych ścieżek; podgląd stanu, RAM i dysku |
+| Melodex → Ustawienia → Kontener separacji | podgląd stanu, procesora, RAM i dysku; wstrzymanie, restart i dziennik usługi; wybór, pobieranie i usuwanie modeli; kto może zlecać, maks. długość utworu, liczba używanych rdzeni, format wyniku, limit miejsca, długość kolejki; lista gotowych ścieżek z usuwaniem i rozdzielaniem od nowa |
+| Melodex → Ustawienia → Kolejka | co jest liczone, ile potrwa, zmiana kolejności, usuwanie i ponawianie |
 | polecenie instalacji uruchomione ponownie na hoście | rdzenie i RAM (bez restartu), powiększenie dysku, aktualizacja, odłączenie i ponowne połączenie z Melodexem |
 
 Przydziału rdzeni, RAM i dysku nie da się zmienić z przeglądarki celowo: wymagałoby to dania aplikacji władzy nad hostem.
 
 ## Model i jakość
 
-Jeden model, wybrany pod kątem jakości: **Mel-Band RoFormer** (Kimberley Jensen), licencja wag **MIT**, 0,9 GB. Nie jest częścią paczki, pobiera go instalator.
+Podstawowy model, wybrany pod kątem jakości: **Mel-Band RoFormer** (Kimberley Jensen), licencja wag **MIT**, 0,9 GB. Nie jest częścią paczki, pobiera go instalator.
 Na liście biblioteki audio-separator ma najwyższy wynik dla wokalu (SDR 12,6). Wynik zapisywany jest w FLAC (bezstratnie) lub MP3 320 kb/s.
+
+W panelu można pobrać drugi: **Mel-Band RoFormer Duality** (Aname-Tommy, Apache-2.0, 0,9 GB). W naszych próbach zostawiał w podkładzie dużo mniej wokalu (−48 zamiast −35 dB),
+a podstawowy nieco wierniej oddawał muzykę (16,7 zamiast 16,4 dB). Czas pracy jest taki sam. Model wybiera się dla wszystkich nowych utworów albo osobno przy jednym.
+Do wyboru trafiają tylko modele z licencją, która pozwala na użycie w sklepie.
 
 Czas zależy od procesora. Na 4 rdzeniach Xeon E5-2697 v3 to ok. 3,5× długości utworu, czyli ok. 14 minut dla 4-minutowego nagrania.
 Więcej rdzeni skraca czas.
