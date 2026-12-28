@@ -329,7 +329,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         vocals, instrumental = (jobs.file(check_key(key), s) for s in parts)
         if vocals is None or instrumental is None:
             raise HTTPException(404, "Brak pliku")
-        if shutil.disk_usage(store.data_dir).free < mix.MIN_FREE:
+        made = (jobs.result_dir(key) / f"{name}.flac").is_file()     # gotowy plik nie potrzebuje miejsca
+        if not made and shutil.disk_usage(store.data_dir).free < mix.MIN_FREE:
             raise HTTPException(507, "Za mało miejsca na dysku kontenera separacji")
         try:
             path = mix.ensure(jobs.result_dir(key), vocals, instrumental, store.tmp, name)

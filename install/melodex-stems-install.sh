@@ -133,6 +133,8 @@ ExecStartPre=/bin/rm -f $SOCK
 ExecStart=$APP/venv/bin/uvicorn melodex_stems.main:create_app --factory --uds $SOCK --no-server-header --timeout-graceful-shutdown 5
 Restart=on-failure
 RestartSec=3
+# Przy zatrzymaniu sygnał dostaje tylko usługa. Sama kończy bieżące zadanie, inaczej zapisałoby się jako nieudane.
+KillMode=mixed
 OOMPolicy=continue
 NoNewPrivileges=true
 ProtectSystem=strict

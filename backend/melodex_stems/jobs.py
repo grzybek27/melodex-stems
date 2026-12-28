@@ -125,13 +125,21 @@ class JobManager:
         state = self._state(key)
         meta = self._meta(self.result_dir(key))
         # Nieudane ponowne rozdzielanie nie zabiera poprzedniego wyniku; błąd widać w kolejce.
-        if state and not (meta and state["status"] == "error"):
-            return {**state, "files": None}
         if meta is None:
-            return None
-        return {"status": "ready", "progress": 1.0, "error": None,
-                "queue_position": 0, "files": meta["files"],
-                "model": meta.get("model"), "model_id": meta.get("model_id") or model.DEFAULT}
+            return {**state, "files": None} if state else None
+        ready = {"files": meta["files"], "model": meta.get("model"), "model_id": meta.get("model_id") or model.DEFAULT,
+                 "created": self._made(self.result_dir(key), meta)}
+        if state and state["status"] != "error":
+            return {**state, **ready}       # ponowne rozdzielanie w toku: do jego końca działają dotychczasowe ścieżki
+        return {"status": "ready", "progress": 1.0, "error": None, "queue_position": 0, **ready}
+
+    @staticmethod
+    def _made(folder: Path, meta: dict) -> float:
+        """Kiedy powstał wynik; zmienia się przy każdym rozdzieleniu od nowa."""
+        try:
+            return round(meta.get("finished") or (folder / "meta.json").stat().st_mtime, 1)
+        except OSError:
+            return 0.0
 
     def results(self) -> list[dict]:
         """Gotowe ścieżki wszystkich utworów, od ostatnio używanych."""
@@ -141,12 +149,12 @@ class JobManager:
             if not meta:
                 continue
             try:
-                used, made = d.stat().st_mtime, meta.get("finished") or (d / "meta.json").stat().st_mtime
+                used = d.stat().st_mtime
             except OSError:     # właśnie usunięty z cache
                 continue
             out.append({"key": d.name, "title": meta.get("title", ""), "artist": meta.get("artist", ""), "duration": meta.get("duration", 0), "size": self._size(d),
                         "model": meta.get("model"), "model_id": meta.get("model_id") or model.DEFAULT, "level": "instrumental_level" in meta["files"],
-                        "created": round(made, 1), "used": round(used, 1)})
+                        "created": self._made(d, meta), "used": round(used, 1)})
         return sorted(out, key=lambda x: x["used"], reverse=True)
 
     def uses(self, kind: str, model_id: str) -> bool:

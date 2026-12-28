@@ -117,10 +117,13 @@ def test_installer_fetches_what_settings_need(app, extra):
 def test_again_keeps_old_result_until_the_new_one_is_ready(client, audio, extra, app):
     client.post("/jobs/1_1", params={**P, "title": "Życie", "artist": "Peja"}, content=audio)
     wait(client, "1_1")
+    made = client.get("/jobs/1_1").json()["created"]
+    assert made == client.get("/results").json()["items"][0]["created"]
     assert client.post("/jobs/1_1", params=P, content=audio).status_code == 200
     app.state.delay["s"] = 1.0
     assert client.post("/jobs/1_1", params={**P, "again": True}, content=audio).status_code == 202
-    assert client.get("/jobs/1_1").json()["status"] in ("queued", "processing")
+    busy = client.get("/jobs/1_1").json()
+    assert busy["status"] in ("queued", "processing") and set(busy["files"]) >= {"vocals", "instrumental"} and busy["model_id"] == "kim" and busy["created"] == made
     assert client.get("/jobs/1_1/vocals").status_code == 200            # dotychczasowy wynik dalej gra
     assert client.delete("/queue/stems/1_1").status_code == 204         # rezygnacja: wraca poprzedni
     assert client.get("/jobs/1_1").json()["status"] == "ready"
@@ -131,6 +134,7 @@ def test_again_keeps_old_result_until_the_new_one_is_ready(client, audio, extra,
     client.post("/jobs/1_1", params={**P, "again": True, "title": "Nowy"}, content=audio)
     until(lambda: queue(client) == [])
     assert client.get("/results").json()["items"][0]["title"] == "Nowy"
+    assert client.get("/jobs/1_1").json()["created"] > made
 
 
 def test_results_list(client, audio, app):

@@ -28,6 +28,15 @@ def test_channels_match_stems(tmp_path, ext, codec):
             assert max(abs(a - b) for a, b in zip(x[n * 2 + side::4], want[side::2])) <= 1, (n, side)
 
 
+def test_ready_mix_plays_without_free_space(client, audio, monkeypatch):
+    from test_worker import P, wait
+    client.post("/jobs/1_9", content=audio, params=P)
+    wait(client, "1_9")
+    assert client.get("/jobs/1_9/mix").status_code == 200
+    monkeypatch.setattr(mix, "MIN_FREE", 1 << 62)
+    assert client.get("/jobs/1_9/mix").status_code == 200 and client.get("/jobs/1_9/mix_level").status_code == 507
+
+
 def test_endpoint(client, audio):
     from test_worker import P, wait
     assert client.get("/status").json()["mix"] is True
