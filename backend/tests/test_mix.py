@@ -1,6 +1,8 @@
 """Plik miksera: kanały w ustalonej kolejności, zgodne co do próbki ze ścieżkami."""
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from array import array
 
@@ -26,6 +28,39 @@ def test_channels_match_stems(tmp_path, ext, codec):
         assert len(x) == len(want) * 2
         for side in (0, 1):
             assert max(abs(a - b) for a, b in zip(x[n * 2 + side::4], want[side::2])) <= 1, (n, side)
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_stems_replaced_meanwhile(tmp_path, monkeypatch, times):
+    """Utwór rozdzielił się od nowa, gdy powstawał plik miksera. W nowym folderze nie może zostać plik z poprzednich ścieżek."""
+    folder, tmp, names, real, runs = tmp_path / "1_1", tmp_path / "tmp", ("vocals.flac", "instrumental.flac"), mix._join, []
+
+    def separate(hz):
+        """Jak w jobs.py: nowy wynik powstaje obok, a potem zajmuje miejsce poprzedniego."""
+        out = tmp_path / "work"
+        out.mkdir()
+        for name in names:
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine={hz}:d=1:r=44100", "-ac", "2", str(out / name)], check=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.replace(out, folder)
+
+    def join(*args):
+        real(*args)
+        runs.append(args)
+        if len(runs) <= times:
+            separate(300 + 300 * len(runs))
+
+    tmp.mkdir()
+    separate(300)
+    monkeypatch.setattr(mix, "_join", join)
+    files = [folder / name for name in names]
+    if times == 1:
+        assert pcm(mix.ensure(folder, *files, tmp))[::4] == pcm(files[0])[::2]
+    else:
+        with pytest.raises(RuntimeError):
+            mix.ensure(folder, *files, tmp)
+        assert not (folder / "mix.flac").exists()
+    assert len(runs) == 2 and not list(tmp.iterdir())
 
 
 def test_ready_mix_plays_without_free_space(client, audio, monkeypatch):
