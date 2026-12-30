@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import downloads, lyrics_model, mix, model, service
+from . import downloads, instruments, lyrics_model, mix, model, service
 from .config import VERSION, Store, cpu_count
 from .jobs import PARTS, STEMS, JobManager, NoSpace, TooBusy
 
@@ -119,6 +119,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "jobs": jobs.stats(),
             "mix": True,
             "mix_level": True,
+            "instruments": all(m.is_ready(store.model_dir) for m in instruments.MODELS.values()),   # wersje bez perkusji i bez basu
             "update": {"commit": _commit(), "busy": jobs.busy(), "pending": update_now.exists(), "last": _last_update()},
         }
 
@@ -127,13 +128,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     def models_out() -> list[dict]:
         """Wszystkie modele, które można mieć w kontenerze; `required`: podstawowe, zawsze na miejscu."""
         out = []
-        for kind, known, default in (("stems", model.MODELS, model.DEFAULT), ("lyrics", lyrics_model.MODELS, lyrics_model.DEFAULT)):
+        for kind, known, default in (("stems", model.MODELS, model.DEFAULT), ("lyrics", lyrics_model.MODELS, lyrics_model.DEFAULT), ("instruments", instruments.MODELS, None)):
             out += [{**m.info(), "kind": kind, "ready": m.is_ready(store.model_dir), "required": m.id == default, "download": fetching.state(m.id)}
                     for m in known.values()]
         return out
 
     def optional_model(model_id: str):
-        for known, default in ((model.MODELS, model.DEFAULT), (lyrics_model.MODELS, lyrics_model.DEFAULT)):
+        for known, default in ((model.MODELS, model.DEFAULT), (lyrics_model.MODELS, lyrics_model.DEFAULT), (instruments.MODELS, None)):
             if model_id in known:
                 if model_id == default:
                     raise HTTPException(409, "To podstawowy model, zawsze jest w kontenerze")
@@ -159,7 +160,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             separation = model_id in model.MODELS
             if separation and store.config.separation_model == model_id:
                 raise HTTPException(409, "Ten model jest wybrany do rozdzielania. Najpierw wybierz inny")
-            busy = jobs.uses("stems" if separation else "lyrics", model_id)
+            busy = jobs.uses("stems" if separation else "instruments" if model_id in instruments.MODELS else "lyrics", model_id)
             if busy:
                 raise HTTPException(409, "Zadania w kolejce korzystają z tego modelu. Poczekaj, aż się skończą")
             for f in m.downloads:
@@ -241,6 +242,40 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(503, "Model separacji nie jest pobrany")
         await accept(key, request, lambda src: jobs.submit(key, src, title, artist, duration, model_id))
         return JSONResponse(jobs.describe(key), 202)
+
+    # --- bez perkusji, bez basu ------------------------------------------------------
+
+    @app.get("/instruments/{key}")
+    def get_instruments(key: str):
+        d = jobs.describe(check_key(key), "instruments")
+        if d is None:
+            raise HTTPException(404, "Brak zadania")
+        return d
+
+    @app.post("/instruments/{key}")
+    async def create_instruments(key: str, request: Request, title: str = Query("", max_length=1000),
+                                 artist: str = Query("", max_length=1000), duration: float = Query(..., gt=0, le=86400)):
+        """Ciało żądania = plik audio. Wynik: files.no_drums i files.no_bass."""
+        d = await run_in_threadpool(jobs.describe, check_key(key), "instruments")
+        if d and d["status"] != "error":
+            return JSONResponse(d, 200 if d["status"] == "ready" else 202)
+        if not instruments.MODELS[instruments.DEFAULT].is_ready(store.model_dir):
+            raise HTTPException(503, "Model do usuwania perkusji i basu nie jest pobrany")
+        await accept(key, request, lambda src: jobs.submit_instruments(key, src, title, artist, duration))
+        return JSONResponse(jobs.describe(key, "instruments"), 202)
+
+    @app.delete("/instruments/{key}", status_code=204)
+    def delete_instruments(key: str):
+        if not jobs.cancel_only(check_key(key), "instruments"):
+            raise HTTPException(404, "Brak zadania")
+        return Response(status_code=204)
+
+    @app.api_route("/instruments/{key}/{name}", methods=["GET", "HEAD"])
+    def get_instruments_file(key: str, name: str):
+        path = jobs.file(check_key(key), name, "instruments") if name in instruments.NAMES else None
+        if path is None:
+            raise HTTPException(404, "Brak pliku")
+        return FileResponse(path, media_type=_MIME[path.suffix[1:]])
 
     async def accept(key: str, request: Request, submit, background: bool = False) -> None:
         """Zapisuje przesłany plik i dodaje zadanie; przy odmowie nic nie zostaje na dysku."""
@@ -354,13 +389,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         return jobs.queue()
 
     @app.post("/queue/{kind}/{key}/first", status_code=204)
-    def queue_first(kind: Literal["stems", "lyrics"], key: str):
+    def queue_first(kind: Literal["stems", "lyrics", "instruments"], key: str):
         if not jobs.move_first(kind, check_key(key)):
             raise HTTPException(404, "To zadanie już nie czeka")
         return Response(status_code=204)
 
     @app.delete("/queue/{kind}/{key}", status_code=204)
-    def queue_remove(kind: Literal["stems", "lyrics"], key: str):
+    def queue_remove(kind: Literal["stems", "lyrics", "instruments"], key: str):
         if not jobs.remove(kind, check_key(key)):
             raise HTTPException(404, "Brak zadania")
         return Response(status_code=204)

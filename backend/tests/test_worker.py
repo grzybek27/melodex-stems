@@ -130,7 +130,7 @@ def test_cache_trim_keeps_recent_and_clear(client, audio, app, monkeypatch):
 
 def test_status_shape(client):
     s = client.get("/status").json()
-    assert set(s) == {"version", "config", "model", "models", "lyrics_model", "lyrics_models", "lyrics_words", "system", "jobs", "mix", "mix_level", "update"}
+    assert set(s) == {"version", "config", "model", "models", "lyrics_model", "lyrics_models", "lyrics_words", "system", "jobs", "mix", "mix_level", "instruments", "update"}
     assert s["system"]["cpus"] >= 1 and s["system"]["disk"]["total"] > 0
     assert s["model"]["ready"] is True and s["model"]["license"] == "MIT"
 

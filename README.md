@@ -55,6 +55,12 @@ Więcej rdzeni skraca czas.
 
 Licencja modelu nie daje praw do nagrań: do udostępniania lub sprzedaży wokalu i podkładu potrzebna jest zgoda właścicieli praw do utworu.
 
+### Bez perkusji i bez basu
+
+Osobne zadanie, które nie rusza wokalu i podkładu. W Melodexie jest domyślnie wyłączone, a po włączeniu pobiera model **SC-Former Small** (ZFTurbo, licencja wag **MIT**, 40 MB).
+Wynik to oryginał minus rozpoznany instrument. Praca trwa mniej więcej tyle co utwór. W naszej próbie na 8 utworach o znanych ścieżkach zgodność z prawdziwym nagraniem
+bez instrumentu wyniosła średnio 25 dB dla perkusji i 10,5 dB dla basu, więc resztki basu bywają słyszalne. Model uczono na zbiorach MUSDB18-HQ i MoisesDB; autor udostępnia go bez gwarancji dotyczących tych nagrań.
+
 ## Utrzymanie
 
 - Aktualizacja: w konsoli kontenera wpisz `update` (samo sprawdzenie: `update --check`) albo na hoście użyj polecenia instalacji
